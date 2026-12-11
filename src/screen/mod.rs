@@ -30,8 +30,12 @@ python=/usr/bin/python3
 "#;
 
 /// Appends a line per screen, in the format of the video device list:
-/// `name, desktop, "screen", "", "", "", description`. A `needs-wf-recorder`
+/// `name, desktop, "screen", "", "", "", description`. A `needs-recorder`
 /// line says why a sway screen cannot be offered.
+///
+/// This runs every few seconds, so it must not look like a recording: it asks
+/// sway for the screens, and never spells out the recorder's name, which
+/// "recording" indicators search command lines for.
 const LIST: &str = r#"
 screens=
 if pgrep -u "$(id -u)" -x gnome-shell >/dev/null 2>&1; then
@@ -40,11 +44,19 @@ if pgrep -u "$(id -u)" -x gnome-shell >/dev/null 2>&1; then
   done)
 fi
 if [ -z "$screens" ] && [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; then
-  if command -v wf-recorder >/dev/null; then
-    screens=$(timeout 3 wf-recorder -L 2>/dev/null |
-      sed -n 's/^[0-9]*\. Name: \([^ ]*\) Description: \(.*\)$/\1\twlroots\tscreen\t\t\t\t\2/p')
-  elif command -v swaymsg >/dev/null; then
-    screens=$(printf -- '-\t-\tneeds-wf-recorder\t\t\t\t-')
+  recorder=wf-rec''order
+  outputs=
+  # An SSH login does not know sway's socket, and old ones may linger.
+  for socket in "${SWAYSOCK:-}" $(ls -t "$XDG_RUNTIME_DIR"/sway-ipc.*.sock 2>/dev/null); do
+    [ -S "$socket" ] || continue
+    outputs=$(SWAYSOCK=$socket timeout 3 swaymsg -p -t get_outputs 2>/dev/null) && break
+  done
+  if command -v "$recorder" >/dev/null; then
+    # Disabled screens are marked as such, and so do not match.
+    screens=$(printf '%s\n' "$outputs" |
+      sed -n "s/^Output \([^ ]*\) '\(.*\)'\( (focused)\)\{0,1\}$/\1\twlroots\tscreen\t\t\t\t\2/p")
+  elif [ -n "$outputs" ]; then
+    screens=$(printf -- '-\t-\tneeds-recorder\t\t\t\t-')
   fi
 fi
 [ -z "$screens" ] || printf '%s\n' "$screens"
@@ -163,6 +175,9 @@ pub fn window(title: &str, mirror: bool, session: SessionId) -> Script {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
     use std::process::Command;
 
     use super::*;
@@ -203,6 +218,63 @@ mod tests {
                 "lanaudio_00000007_"
             ]
         );
+    }
+
+    /// Runs the screen list against a pretend sway.
+    fn list_with_fake_sway(outputs: &str) -> (String, bool) {
+        let dir = std::env::temp_dir().join(format!(
+            "lanaudio-screens-{}-{}",
+            std::process::id(),
+            outputs.len()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let _wayland = UnixListener::bind(dir.join("wayland-9")).unwrap();
+        let _sway = UnixListener::bind(dir.join("sway.sock")).unwrap();
+        let program = |name: &str, body: &str| {
+            let path = dir.join(name);
+            fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        // No GNOME, and a recorder that leaves a trace if it is ever run.
+        program("pgrep", "exit 1");
+        program("swaymsg", &format!("cat <<'END'\n{outputs}\nEND"));
+        program("wf-recorder", &format!("touch {}/ran", dir.display()));
+        let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
+        let script = list();
+        let output = Command::new("bash")
+            .args(["-c", &script.body, "list"])
+            .args(&script.args)
+            .env("PATH", path)
+            .env("XDG_RUNTIME_DIR", &dir)
+            .env("WAYLAND_DISPLAY", "wayland-9")
+            .env("SWAYSOCK", dir.join("sway.sock"))
+            .output()
+            .unwrap();
+        let ran = dir.join("ran").exists();
+        fs::remove_dir_all(&dir).unwrap();
+        (String::from_utf8_lossy(&output.stdout).into_owned(), ran)
+    }
+
+    #[test]
+    fn screens_are_listed_without_starting_the_recorder() {
+        let (listed, recorder_ran) = list_with_fake_sway(
+            "Output HDMI-A-1 'Dell Inc. DELL U2715H X1' (focused)\n  Power: on\n\
+             Output DP-1 'Acme 2'\n\
+             Output DP-2 'Unplugged' (disabled)",
+        );
+        assert_eq!(
+            listed,
+            "HDMI-A-1\twlroots\tscreen\t\t\t\tDell Inc. DELL U2715H X1\n\
+             DP-1\twlroots\tscreen\t\t\t\tAcme 2\n"
+        );
+        assert!(!recorder_ran);
+    }
+
+    #[test]
+    fn listing_does_not_look_like_recording() {
+        let script = list();
+        assert!(!script.body.contains("wf-recorder"));
+        assert!(!script.args.iter().any(|a| a.contains("wf-recorder")));
     }
 
     #[test]

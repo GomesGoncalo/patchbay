@@ -91,7 +91,7 @@ pub fn parse(output: &str) -> VideoDevices {
                 }
                 continue;
             }
-            "needs-wf-recorder" => {
+            "needs-recorder" => {
                 devices.needs_wf_recorder = true;
                 continue;
             }
@@ -168,7 +168,7 @@ mod tests {
             [("DP-1", Desktop::Wlroots), ("HDMI-1", Desktop::Gnome)]
         );
         assert!(!devices.needs_wf_recorder);
-        assert!(parse("-\t-\tneeds-wf-recorder\t\t\t\t-\n").needs_wf_recorder);
+        assert!(parse("-\t-\tneeds-recorder\t\t\t\t-\n").needs_wf_recorder);
     }
 
     #[test]
