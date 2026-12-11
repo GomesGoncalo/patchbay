@@ -7,7 +7,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use crate::audio::{Audio, AudioRoute};
 use crate::capture::Taps;
 use crate::clipboard::{self, ClipboardPipe};
-use crate::controller::{Connector, Inventory, Link};
+use crate::controller::{Connector, Inventory, Link, Scan};
 use crate::domain::SshHost;
 use crate::engine::{Backend, Engine, Running};
 use crate::pipeline::{Pipeline, Route, Settings};
@@ -194,12 +194,14 @@ impl Connector for SshConnector {
         self.local.statuses()
     }
 
-    fn local_inventory(&mut self) -> Inventory {
-        inventory(
-            &AudioServer::Local,
-            backend::local_devices(),
-            serial::local_devices(),
-        )
+    fn local_scan(&mut self) -> Scan {
+        Box::new(|| {
+            inventory(
+                &AudioServer::Local,
+                backend::local_devices(),
+                serial::local_devices(),
+            )
+        })
     }
 }
 
@@ -208,11 +210,11 @@ impl Link for SshLink {
         self.session.check()
     }
 
-    fn remote_inventory(&mut self) -> Inventory {
-        let backend = self.engine.backend();
-        let video = backend.video.remote_devices();
-        let serial = backend.serial.remote_devices();
-        inventory(&self.session.audio_server(), video, serial)
+    fn scan(&self) -> Scan {
+        let video = self.engine.backend().video.clone();
+        let serial = self.engine.backend().serial.clone();
+        let audio = self.session.audio_server();
+        Box::new(move || inventory(&audio, video.remote_devices(), serial.remote_devices()))
     }
 
     fn apply(&mut self, pipeline: &Pipeline) {

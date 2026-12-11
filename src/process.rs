@@ -1,10 +1,11 @@
 //! Supervising the external programs that carry video and serial data.
 
 use std::cell::RefCell;
-use std::io::{BufRead, BufReader, Read};
-use std::process::{Child, ChildStdout, Command, Stdio};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::io::{self, BufRead, BufReader, Read};
+use std::process::{Child, ChildStdout, Command, Output, Stdio};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread;
+use std::time::{Duration, Instant};
 
 /// The last thing a process said on standard error.
 type LastLine = Arc<Mutex<String>>;
@@ -26,6 +27,55 @@ fn follow(
         });
     }
     last
+}
+
+/// Like [`Command::output`], but gives up and kills the command after `limit`,
+/// so that a stalled network cannot hang the caller.
+pub fn output_within(command: &mut Command, limit: Duration) -> io::Result<Output> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    // Read while waiting, or a command with much to say would never finish.
+    let drain = |pipe: Option<Box<dyn Read + Send>>| {
+        let (send, receive) = mpsc::channel();
+        thread::spawn(move || {
+            let mut all = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_end(&mut all);
+            }
+            let _ = send.send(all);
+        });
+        receive
+    };
+    let stdout = drain(child.stdout.take().map(|p| Box::new(p) as _));
+    let stderr = drain(child.stderr.take().map(|p| Box::new(p) as _));
+
+    let deadline = Instant::now() + limit;
+    let timed_out = || io::Error::new(io::ErrorKind::TimedOut, "timed out");
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(timed_out());
+        }
+        thread::sleep(Duration::from_millis(5));
+    };
+    // Something the command started may still hold the pipes open.
+    let collect = |from: mpsc::Receiver<Vec<u8>>| {
+        let left = deadline.saturating_duration_since(Instant::now());
+        from.recv_timeout(left.max(Duration::from_millis(100)))
+            .map_err(|_| timed_out())
+    };
+    Ok(Output {
+        status,
+        stdout: collect(stdout)?,
+        stderr: collect(stderr)?,
+    })
 }
 
 /// A running child process. Dropping it kills it.
@@ -92,8 +142,6 @@ impl Drop for Process {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
-
     use super::*;
 
     fn wait(process: &Process) -> String {
@@ -143,6 +191,32 @@ mod tests {
         };
         assert!(run("echo warning >&2; exit 0"));
         assert!(!run("exit 1"));
+    }
+
+    fn sh(script: &str) -> Command {
+        let mut command = Command::new("sh");
+        command.args(["-c", script]);
+        command
+    }
+
+    #[test]
+    fn output_within_returns_everything_a_quick_command_says() {
+        // More than a pipe holds, so it must be read while the command runs.
+        let script = "head -c 1000000 /dev/zero; echo oops >&2; exit 3";
+        let output = output_within(&mut sh(script), Duration::from_secs(10)).unwrap();
+        assert_eq!(output.stdout.len(), 1_000_000);
+        assert_eq!(output.stderr, b"oops\n");
+        assert_eq!(output.status.code(), Some(3));
+    }
+
+    #[test]
+    fn output_within_gives_up_on_a_stalled_command() {
+        for script in ["exec sleep 30", "sleep 30 & exit 0"] {
+            let started = Instant::now();
+            let result = output_within(&mut sh(script), Duration::from_millis(300));
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+            assert!(started.elapsed() < Duration::from_secs(5), "{script}");
+        }
     }
 
     #[test]

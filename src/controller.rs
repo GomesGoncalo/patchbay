@@ -1,7 +1,7 @@
 //! Everything that blocks happens here, on a worker thread. The UI sends
 //! [`Command`]s and receives [`Snapshot`]s.
 
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -59,6 +59,10 @@ pub enum Command {
     Quit,
 }
 
+/// Looks for one computer's devices. Run on a thread of its own, because a
+/// poor network can make it slow and commands must not wait for it.
+pub type Scan = Box<dyn FnOnce() -> Inventory + Send>;
+
 /// How to reach computers.
 pub trait Connector {
     type Link: Link;
@@ -66,7 +70,7 @@ pub trait Connector {
     /// `may_ask` is false for attempts the user did not just start, which must
     /// not pop up password dialogs.
     fn connect(&mut self, host: &SshHost, may_ask: bool) -> Result<Self::Link, String>;
-    fn local_inventory(&mut self) -> Inventory;
+    fn local_scan(&mut self) -> Scan;
     /// Runs the wires that stay on this computer.
     fn apply_local(&mut self, pipeline: &Pipeline);
     fn retry_local(&mut self, now: Instant);
@@ -79,7 +83,7 @@ pub trait Connector {
 /// An established connection. Dropping it must clean everything up.
 pub trait Link {
     fn check(&mut self) -> Result<(), String>;
-    fn remote_inventory(&mut self) -> Inventory;
+    fn scan(&self) -> Scan;
     fn apply(&mut self, pipeline: &Pipeline);
     fn retry_failed(&mut self, now: Instant);
     fn routes(&self) -> Vec<(Route, Status)>;
@@ -104,7 +108,25 @@ fn stays_here(route: &Route) -> bool {
     route.direction() == Direction::WithinLocal
 }
 
-/// The controller's state, free of threads so it can be tested directly.
+fn in_background(scan: Scan) -> Receiver<Inventory> {
+    let (send, receive) = mpsc::channel();
+    // Nobody may be listening by the time it finishes.
+    thread::spawn(move || drop(send.send(scan())));
+    receive
+}
+
+fn collect(scan: &mut Option<Receiver<Inventory>>, into: &mut Inventory) {
+    match scan.as_ref().map(Receiver::try_recv) {
+        Some(Ok(found)) => {
+            *into = found;
+            *scan = None;
+        }
+        Some(Err(TryRecvError::Disconnected)) => *scan = None,
+        Some(Err(TryRecvError::Empty)) | None => {}
+    }
+}
+
+/// The controller's state. It is driven by calls, so it can be tested directly.
 struct Core<C: Connector> {
     connector: C,
     link: Option<C::Link>,
@@ -113,6 +135,9 @@ struct Core<C: Connector> {
     reconnect: Option<Reconnect>,
     pipeline: Pipeline,
     snapshot: Snapshot,
+    /// Scans under way.
+    local_scan: Option<Receiver<Inventory>>,
+    remote_scan: Option<Receiver<Inventory>>,
 }
 
 impl<C: Connector> Core<C> {
@@ -124,6 +149,8 @@ impl<C: Connector> Core<C> {
             reconnect: None,
             pipeline: Pipeline::default(),
             snapshot: Snapshot::default(),
+            local_scan: None,
+            remote_scan: None,
         }
     }
 
@@ -174,11 +201,13 @@ impl<C: Connector> Core<C> {
         self.link = Some(link);
         self.reconnect = None;
         self.snapshot.connection = Connection::Connected;
-        self.rescan();
+        self.start_scans();
     }
 
     fn disconnect(&mut self, connection: Connection) {
         self.link = None;
+        // Whatever it finds is about a connection that is gone.
+        self.remote_scan = None;
         self.snapshot.connection = connection;
         self.snapshot.remote = Inventory::default();
         self.snapshot.routes = self.connector.local_routes();
@@ -187,6 +216,7 @@ impl<C: Connector> Core<C> {
     /// Periodic upkeep: notices a lost connection, reconnects, and retries
     /// failed wires.
     fn tick(&mut self, now: Instant) {
+        self.collect_scans();
         if let Some(Err(e)) = self.link.as_mut().map(Link::check) {
             self.disconnect(Connection::Reconnecting(e));
             self.reconnect = Some(Reconnect {
@@ -239,11 +269,22 @@ impl<C: Connector> Core<C> {
         self.snapshot.counters = counters;
     }
 
-    fn rescan(&mut self) {
-        self.snapshot.local = self.connector.local_inventory();
-        if let Some(link) = &mut self.link {
-            self.snapshot.remote = link.remote_inventory();
+    /// Starts looking for devices, unless already doing so.
+    fn start_scans(&mut self) {
+        if self.local_scan.is_none() {
+            self.local_scan = Some(in_background(self.connector.local_scan()));
         }
+        if self.remote_scan.is_none()
+            && let Some(link) = &self.link
+        {
+            self.remote_scan = Some(in_background(link.scan()));
+        }
+    }
+
+    /// Takes in the results of scans that have finished.
+    fn collect_scans(&mut self) {
+        collect(&mut self.local_scan, &mut self.snapshot.local);
+        collect(&mut self.remote_scan, &mut self.snapshot.remote);
     }
 }
 
@@ -291,7 +332,7 @@ fn run<C: Connector>(mut core: Core<C>, inbox: &Receiver<Command>, outbox: &Send
     let mut publish = |snapshot: &Snapshot| {
         let _ = outbox.send(snapshot.clone());
     };
-    core.rescan();
+    core.start_scans();
     publish(&core.snapshot);
     let mut scanned = Instant::now();
     loop {
@@ -306,7 +347,7 @@ fn run<C: Connector>(mut core: Core<C>, inbox: &Receiver<Command>, outbox: &Send
             Err(RecvTimeoutError::Timeout) => {
                 let before = core.snapshot.clone();
                 if scanned.elapsed() >= RESCAN {
-                    core.rescan();
+                    core.start_scans();
                     scanned = Instant::now();
                 }
                 core.tick(Instant::now());
@@ -335,6 +376,8 @@ mod tests {
         asked: Rc<Cell<u32>>,
         /// How many wires each call to apply the local ones had.
         local_history: Vec<usize>,
+        /// Holds back the other computer's scan until sent to.
+        stall: Option<Receiver<()>>,
     }
 
     fn running(pipeline: &Pipeline) -> Vec<(Route, Status)> {
@@ -348,6 +391,14 @@ mod tests {
     struct FakeLink {
         alive: Rc<Cell<bool>>,
         applied: Pipeline,
+        stall: Cell<Option<Receiver<()>>>,
+    }
+
+    fn found() -> Inventory {
+        Inventory {
+            serial: crate::serial::parse("ttyUSB0\tyes\t/dev/ttyUSB0\tBoard\n"),
+            ..Inventory::default()
+        }
     }
 
     impl Connector for Fake {
@@ -364,11 +415,12 @@ mod tests {
             Ok(FakeLink {
                 alive: Rc::clone(&self.alive),
                 applied: Pipeline::default(),
+                stall: Cell::new(self.stall.take()),
             })
         }
 
-        fn local_inventory(&mut self) -> Inventory {
-            Inventory::default()
+        fn local_scan(&mut self) -> Scan {
+            Box::new(Inventory::default)
         }
 
         fn apply_local(&mut self, pipeline: &Pipeline) {
@@ -388,8 +440,14 @@ mod tests {
             self.alive.get().then_some(()).ok_or_else(|| "gone".into())
         }
 
-        fn remote_inventory(&mut self) -> Inventory {
-            Inventory::default()
+        fn scan(&self) -> Scan {
+            let stall = self.stall.take();
+            Box::new(move || {
+                if let Some(stall) = stall {
+                    let _ = stall.recv();
+                }
+                found()
+            })
         }
 
         fn apply(&mut self, pipeline: &Pipeline) {
@@ -568,6 +626,40 @@ mod tests {
         core.handle(Command::SetPipeline(pipeline), &mut |_| {});
         core.handle(Command::Restart(monitor), &mut |_| {});
         assert_eq!(core.connector.local_history, [1, 0, 1]);
+    }
+
+    fn tick_until(core: &mut Core<Fake>, done: impl Fn(&Snapshot) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !done(&core.snapshot) {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+            core.tick(Instant::now());
+        }
+    }
+
+    #[test]
+    fn the_other_computers_devices_arrive_after_connecting() {
+        let mut core = Core::new(Fake::default());
+        core.handle(connect(), &mut |_| {});
+        tick_until(&mut core, |s| s.remote == found());
+    }
+
+    #[test]
+    fn a_stalled_scan_does_not_hold_up_disconnecting() {
+        let (release, stall) = mpsc::channel();
+        let mut core = Core::new(Fake {
+            stall: Some(stall),
+            ..Fake::default()
+        });
+        // Both would hang here if scanning happened in line.
+        core.handle(connect(), &mut |_| {});
+        core.handle(Command::Disconnect, &mut |_| {});
+        assert_eq!(core.snapshot.connection, Connection::Disconnected);
+        // A late answer about the old connection is ignored.
+        release.send(()).unwrap();
+        thread::sleep(Duration::from_millis(50));
+        core.tick(Instant::now());
+        assert_eq!(core.snapshot.remote, Inventory::default());
     }
 
     #[test]

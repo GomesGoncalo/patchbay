@@ -15,9 +15,12 @@ use std::{env, fs, io, thread};
 use thiserror::Error;
 
 use crate::domain::SshHost;
+use crate::process::output_within;
 use crate::remote::{self, Capabilities, PROBE_SCRIPT, ProbeError};
 use crate::server::{AudioServer, SessionId};
 
+/// Longest any single step of setting up may take.
+const COMMAND_LIMIT: Duration = Duration::from_secs(20);
 const HEARTBEAT: Duration = Duration::from_secs(2);
 const SILENCE_LIMIT: Duration = Duration::from_secs(10);
 /// Long enough to type a password.
@@ -188,13 +191,8 @@ impl Session {
                 }
                 return Err(ConnectError::Login(message.trim().to_owned()));
             }
-            if self
-                .ssh
-                .command(&["-O", "check"])
-                .output()?
-                .status
-                .success()
-            {
+            let check = output_within(&mut self.ssh.command(&["-O", "check"]), COMMAND_LIMIT)?;
+            if check.status.success() {
                 return Ok(());
             }
             if Instant::now() > deadline {
@@ -205,10 +203,10 @@ impl Session {
     }
 
     fn probe(&self) -> Result<Capabilities, ConnectError> {
-        let output = self
+        let mut probe = self
             .shell()
-            .command(&remote::bash_command(PROBE_SCRIPT, &[]))
-            .output()?;
+            .command(&remote::bash_command(PROBE_SCRIPT, &[]));
+        let output = output_within(&mut probe, COMMAND_LIMIT)?;
         Ok(remote::parse_probe(&String::from_utf8_lossy(
             &output.stdout,
         ))?)
@@ -229,8 +227,13 @@ impl Session {
             return Err(ConnectError::Watchdog);
         };
 
-        let mut ready = String::new();
-        BufReader::new(stdout).read_line(&mut ready)?;
+        let (said, hear) = mpsc::channel();
+        thread::spawn(move || {
+            let mut line = String::new();
+            let _ = BufReader::new(stdout).read_line(&mut line);
+            let _ = said.send(line);
+        });
+        let ready = hear.recv_timeout(COMMAND_LIMIT).unwrap_or_default();
         if ready.trim() != "ready" {
             return Err(ConnectError::Watchdog);
         }
@@ -253,10 +256,8 @@ impl Session {
             self.socket.display(),
             self.capabilities.pulse_socket.display()
         );
-        let output = self
-            .ssh
-            .command(&["-O", "forward", "-L", &forward])
-            .output()?;
+        let mut command = self.ssh.command(&["-O", "forward", "-L", &forward]);
+        let output = output_within(&mut command, COMMAND_LIMIT)?;
         if output.status.success() {
             Ok(())
         } else {
@@ -318,7 +319,7 @@ impl Drop for Session {
             let _ = watchdog.kill();
             let _ = watchdog.wait();
         }
-        let _ = self.ssh.command(&["-O", "exit"]).output();
+        let _ = output_within(&mut self.ssh.command(&["-O", "exit"]), CLEANUP_LIMIT);
         let _ = self.master.kill();
         let _ = self.master.wait();
         let _ = fs::remove_dir_all(&self.dir);

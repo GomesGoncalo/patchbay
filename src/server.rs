@@ -3,11 +3,13 @@
 
 use std::path::PathBuf;
 use std::process::Command;
+use std::time::Duration;
 
 use thiserror::Error;
 
 use crate::devices::{self, AudioInput, AudioOutput, DeviceListError, OWN_PREFIX};
 use crate::domain::{ParseError, SinkName, SourceName};
+use crate::process::output_within;
 
 /// Which audio server to talk to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +44,8 @@ pub enum ServerError {
     Name(#[from] ParseError),
 }
 
+const PACTL_LIMIT: Duration = Duration::from_secs(8);
+
 /// The one thing needed from `pactl`, so tests can fake it.
 pub trait Pactl {
     fn run(&self, args: &[&str]) -> Result<String, ServerError>;
@@ -53,7 +57,8 @@ impl Pactl for AudioServer {
         if let Some(address) = self.address() {
             command.arg(format!("--server={address}"));
         }
-        let output = command.args(args).env("LC_ALL", "C.UTF-8").output()?;
+        command.args(args).env("LC_ALL", "C.UTF-8");
+        let output = output_within(&mut command, PACTL_LIMIT)?;
         if !output.status.success() {
             let message = String::from_utf8_lossy(&output.stderr);
             return Err(ServerError::Failed(message.trim().to_owned()));

@@ -6,12 +6,14 @@ use std::io;
 use std::process::{Command, Stdio};
 use std::str::FromStr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use thiserror::Error;
 
 use crate::capture::{self, Tap};
 use crate::pipeline::Route;
 use crate::process::Process;
+use crate::process::output_within;
 use crate::relay::Status;
 use crate::remote::{bash_command, quote};
 use crate::server::SessionId;
@@ -299,10 +301,12 @@ impl SerialPipe {
     }
 }
 
+/// Longest a port listing may take before it is abandoned.
+const LIST_LIMIT: Duration = Duration::from_secs(8);
+
 /// A computer whose ports cannot be listed is shown as having none.
 fn list(mut command: Command) -> Vec<SerialDevice> {
-    command
-        .output()
+    output_within(&mut command, LIST_LIMIT)
         .map(|output| parse(&String::from_utf8_lossy(&output.stdout)))
         .unwrap_or_default()
 }
@@ -312,6 +316,7 @@ pub fn local_devices() -> Vec<SerialDevice> {
 }
 
 /// Brings serial wires to life.
+#[derive(Clone)]
 pub struct Serial {
     pub shell: RemoteShell,
     pub session: SessionId,

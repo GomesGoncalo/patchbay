@@ -1,16 +1,22 @@
 //! Brings video wires to life.
 
 use std::process::Command;
+use std::time::Duration;
 
 use super::devices::{self, VideoDevices};
 use super::pipeline::{self, Quality, VideoPipe};
 use crate::domain::{VideoSource, VideoTarget};
 use crate::pipeline::{Route, Settings};
+use crate::process::output_within;
 use crate::remote::bash_command;
 use crate::screen::{self, Script};
 use crate::server::SessionId;
 use crate::ssh::RemoteShell;
 
+/// Longest a device listing may take before it is abandoned.
+const LIST_LIMIT: Duration = Duration::from_secs(8);
+
+#[derive(Clone)]
 pub struct Video {
     pub shell: RemoteShell,
     pub session: SessionId,
@@ -36,8 +42,7 @@ fn list_script() -> Script {
 
 /// A computer whose devices cannot be listed is shown as having none.
 fn list(mut command: Command) -> VideoDevices {
-    command
-        .output()
+    output_within(&mut command, LIST_LIMIT)
         .map(|output| devices::parse(&String::from_utf8_lossy(&output.stdout)))
         .unwrap_or_default()
 }
