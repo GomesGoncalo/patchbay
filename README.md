@@ -72,7 +72,8 @@ with this on.
 
 Each computer's screens appear as video sources. Wire one to **New window** on
 the other side to simply watch it, or to a virtual camera to use it in a call.
-Closing the window stops the wire; remove it and add it again to reopen.
+Closing the window stops the wire; select it and press **Reopen window** to get
+it back.
 
 The computer being shared needs `ffmpeg` and:
 

@@ -77,6 +77,7 @@ struct Widgets {
     mirror: gtk::CheckButton,
     baud: gtk::DropDown,
     add_audio: gtk::Button,
+    restart: gtk::Button,
     level: gtk::LevelBar,
     preview: gtk::Button,
     remove: gtk::Button,
@@ -225,6 +226,9 @@ impl App {
         add_audio.set_tooltip_text(Some("Add a separate wire for this device's sound"));
         add_audio.set_visible(false);
         footer.append(&add_audio);
+        let restart = gtk::Button::new();
+        restart.set_visible(false);
+        footer.append(&restart);
         let level = gtk::LevelBar::new();
         level.set_width_request(160);
         level.set_valign(gtk::Align::Center);
@@ -292,6 +296,7 @@ impl App {
                 mirror,
                 baud,
                 add_audio,
+                restart,
                 level,
                 preview,
                 remove,
@@ -362,6 +367,14 @@ impl App {
             if let Some(audio) = app.companion_audio() {
                 app.add_wire(audio);
                 app.refresh();
+            }
+        });
+
+        let app = self.clone();
+        self.widgets.restart.connect_clicked(move |_| {
+            let selected = app.state.borrow().selected.clone();
+            if let Some(route) = selected {
+                app.send(Command::Restart(route));
             }
         });
 
@@ -651,6 +664,16 @@ impl App {
             model::companion_audio(route, &state.snapshot, &state.config.pipeline)
         });
         self.widgets.add_audio.set_visible(offer.is_some());
+        let restart = selected.and_then(|route| {
+            let (route, status) = state.snapshot.routes.iter().find(|(r, _)| r == route)?;
+            match status {
+                Status::Stopped if shows_in_window(route) => Some("Reopen window"),
+                Status::Failed(_) => Some("Retry now"),
+                _ => None,
+            }
+        });
+        self.widgets.restart.set_visible(restart.is_some());
+        self.widgets.restart.set_label(restart.unwrap_or_default());
         let Some(route) = selected else { return };
         let settings = state.config.pipeline.settings(route);
         self.widgets.delay.set_value(f64::from(settings.delay.ms()));
@@ -983,7 +1006,7 @@ impl App {
                     Some((_, Status::Running)) => "running".to_owned(),
                     Some((_, Status::Failed(e))) => format!("failed: {e}"),
                     Some((route, Status::Stopped)) if shows_in_window(route) => {
-                        "window closed; remove the wire and add it again to reopen".to_owned()
+                        "window closed".to_owned()
                     }
                     Some((_, Status::Stopped)) | None => "not running".to_owned(),
                 };

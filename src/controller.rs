@@ -51,6 +51,8 @@ pub enum Command {
     Disconnect,
     /// The wires that should be running.
     SetPipeline(Pipeline),
+    /// Stop a wire and start it afresh, without waiting for a retry.
+    Restart(Route),
     Quit,
 }
 
@@ -139,14 +141,23 @@ impl<C: Connector> Core<C> {
             }
             Command::SetPipeline(pipeline) => {
                 self.pipeline = pipeline;
-                self.connector.apply_local(&self.pipeline.only(stays_here));
-                if let Some(link) = &mut self.link {
-                    link.apply(&self.pipeline.only(|r| !stays_here(r)));
-                }
+                self.apply(&self.pipeline.clone());
+            }
+            Command::Restart(route) => {
+                self.apply(&self.pipeline.only(|r| *r != route));
+                self.apply(&self.pipeline.clone());
             }
         }
         self.refresh_routes();
         publish(&self.snapshot);
+    }
+
+    /// Makes the running wires, here and over the connection, match `pipeline`.
+    fn apply(&mut self, pipeline: &Pipeline) {
+        self.connector.apply_local(&pipeline.only(stays_here));
+        if let Some(link) = &mut self.link {
+            link.apply(&pipeline.only(|r| !stays_here(r)));
+        }
     }
 
     fn connected(&mut self, mut link: C::Link) {
@@ -310,6 +321,8 @@ mod tests {
         alive: Rc<Cell<bool>>,
         local: Pipeline,
         asked: Rc<Cell<u32>>,
+        /// How many wires each call to apply the local ones had.
+        local_history: Vec<usize>,
     }
 
     fn running(pipeline: &Pipeline) -> Vec<(Route, Status)> {
@@ -348,6 +361,7 @@ mod tests {
 
         fn apply_local(&mut self, pipeline: &Pipeline) {
             self.local = pipeline.clone();
+            self.local_history.push(pipeline.routes().len());
         }
 
         fn retry_local(&mut self, _: Instant) {}
@@ -528,6 +542,20 @@ mod tests {
         core.tick(at + retry_delay(0));
         assert!(matches!(core.snapshot.connection, Connection::Failed(_)));
         assert!(core.reconnect.is_none());
+    }
+
+    #[test]
+    fn restarting_a_wire_stops_it_and_starts_it_again() {
+        let monitor = Route::Monitor {
+            input: "mic".parse().unwrap(),
+            play_on: "hp".parse().unwrap(),
+        };
+        let mut pipeline = Pipeline::default();
+        pipeline.add(monitor.clone()).unwrap();
+        let mut core = Core::new(Fake::default());
+        core.handle(Command::SetPipeline(pipeline), &mut |_| {});
+        core.handle(Command::Restart(monitor), &mut |_| {});
+        assert_eq!(core.connector.local_history, [1, 0, 1]);
     }
 
     #[test]
