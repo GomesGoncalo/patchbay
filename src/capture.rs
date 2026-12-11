@@ -166,9 +166,9 @@ pub fn log_clock() -> String {
     now("%H:%M:%S")
 }
 
-/// `~/Videos/lanaudio`
+/// `~/Videos/patchbay`
 pub fn directory() -> Option<PathBuf> {
-    env::var_os("HOME").map(|home| Path::new(&home).join("Videos/lanaudio"))
+    env::var_os("HOME").map(|home| Path::new(&home).join("Videos/patchbay"))
 }
 
 /// A path in `directory` named after the time that nothing uses yet.
@@ -344,7 +344,7 @@ mod tests {
 
     #[test]
     fn files_are_never_overwritten() {
-        let dir = env::temp_dir().join(format!("lanaudio-names-{}", std::process::id()));
+        let dir = env::temp_dir().join(format!("patchbay-names-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let first = unused(&dir, "now", "png");
         fs::write(&first, "").unwrap();

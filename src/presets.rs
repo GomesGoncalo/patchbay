@@ -110,7 +110,7 @@ mod tests {
 
     #[test]
     fn presets_can_be_saved_listed_loaded_and_deleted() {
-        let dir = std::env::temp_dir().join(format!("lanaudio-presets-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("patchbay-presets-{}", std::process::id()));
         let presets = Presets::beside(&dir.join("config.json"));
         assert_eq!(presets.list().unwrap(), []);
         let config = Config {

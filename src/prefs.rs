@@ -156,7 +156,7 @@ mod tests {
 
     #[test]
     fn survives_being_saved_and_loaded() {
-        let directory = std::env::temp_dir().join(format!("lanaudio-prefs-{}", std::process::id()));
+        let directory = std::env::temp_dir().join(format!("patchbay-prefs-{}", std::process::id()));
         let path = directory.join("devices.json");
         assert_eq!(DevicePrefs::load(&path).unwrap(), DevicePrefs::default());
         let mut prefs = DevicePrefs::default();

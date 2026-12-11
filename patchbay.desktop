@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
-Name=lanaudio
+Name=patchbay
 Comment=Pipe audio, video and serial ports to another computer over SSH
-Exec=lanaudio
+Exec=patchbay
 Icon=audio-card
 Terminal=false
 Categories=AudioVideo;Audio;Network;

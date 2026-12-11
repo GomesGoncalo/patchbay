@@ -7,16 +7,16 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use lanaudio::relay::Status;
-use lanaudio::screen::{self, Script};
-use lanaudio::server::SessionId;
-use lanaudio::video::backend::local_devices;
-use lanaudio::video::pipeline::{Quality, VideoPipe};
+use patchbay::relay::Status;
+use patchbay::screen::{self, Script};
+use patchbay::server::SessionId;
+use patchbay::video::backend::local_devices;
+use patchbay::video::pipeline::{Quality, VideoPipe};
 
 fn bash(script: &Script) -> Command {
     let mut command = Command::new("bash");
     command
-        .args(["-c", &script.body, "lanaudio"])
+        .args(["-c", &script.body, "patchbay"])
         .args(&script.args);
     command
 }
@@ -85,7 +85,7 @@ fn a_screen_can_be_recorded_and_nothing_stays_behind() {
 #[test]
 #[ignore = "records the screen"]
 fn native_quality_keeps_the_screens_resolution() {
-    let file = std::env::temp_dir().join(format!("lanaudio-native-{}.ts", std::process::id()));
+    let file = std::env::temp_dir().join(format!("patchbay-native-{}.ts", std::process::id()));
     let mut decoder = Command::new("ffmpeg");
     decoder
         .args(["-loglevel", "error", "-probesize", "4096", "-f", "mpegts"])
@@ -113,17 +113,17 @@ fn native_quality_keeps_the_screens_resolution() {
 #[test]
 #[ignore = "opens a window"]
 fn closing_the_window_stops_the_wire_without_an_error() {
-    let window = bash(&screen::window("lanaudio test", true, session()));
+    let window = bash(&screen::window("patchbay test", true, session()));
     let pipe = VideoPipe::start(recorder(Quality::Medium), window)
         .unwrap()
         .into_window();
     wait_for(&pipe, &Status::Running);
     thread::sleep(Duration::from_secs(3));
-    if let Ok(path) = std::env::var("LANAUDIO_TEST_SCREENSHOT") {
+    if let Ok(path) = std::env::var("PATCHBAY_TEST_SCREENSHOT") {
         assert!(Command::new("grim").arg(path).status().unwrap().success());
     }
     let closed = Command::new("swaymsg")
-        .arg("[title=\"lanaudio test\"] kill")
+        .arg("[title=\"patchbay test\"] kill")
         .status()
         .unwrap();
     assert!(closed.success());

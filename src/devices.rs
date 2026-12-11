@@ -6,7 +6,7 @@ use thiserror::Error;
 use crate::domain::{SinkName, SourceName, UsbDevice};
 
 /// Prefix of every device this program creates.
-pub const OWN_PREFIX: &str = "lanaudio_";
+pub const OWN_PREFIX: &str = "patchbay_";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AudioInput {
@@ -98,13 +98,13 @@ mod tests {
     const SOURCES: &str = r#"[
         {"name":"alsa_input.usb-mic.mono","description":"USB Mic","properties":{"device.class":"sound","sysfs.path":"/devices/x/usb1/1-2/1-2:1.0/sound/card0"}},
         {"name":"alsa_output.hp.monitor","description":"Monitor of HP","properties":{"device.class":"monitor"}},
-        {"name":"lanaudio_1_0_mic","description":"lanaudio: Mic","properties":{}},
+        {"name":"patchbay_1_0_mic","description":"patchbay: Mic","properties":{}},
         {"name":"bad name","description":"Unrepresentable"}
     ]"#;
 
     const SINKS: &str = r#"[
         {"name":"alsa_output.hp","description":"Headphones","monitor_source":"alsa_output.hp.monitor"},
-        {"name":"lanaudio_1_0_sink","description":"ours","monitor_source":"lanaudio_1_0_sink.monitor"}
+        {"name":"patchbay_1_0_sink","description":"ours","monitor_source":"patchbay_1_0_sink.monitor"}
     ]"#;
 
     #[test]

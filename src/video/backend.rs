@@ -25,7 +25,7 @@ pub struct Video {
 
 pub fn local_script(script: &Script) -> Command {
     let mut bash = Command::new("bash");
-    bash.args(["-c", &script.body, "lanaudio"])
+    bash.args(["-c", &script.body, "patchbay"])
         .args(&script.args);
     bash
 }
@@ -127,7 +127,7 @@ impl Video {
                 self.ffmpeg(place, pipeline::decode_args(node, mirror, self.session))
             }
             VideoTarget::Window => {
-                let title = "lanaudio: from the other computer";
+                let title = "patchbay: from the other computer";
                 self.script(place, &screen::window(title, mirror, self.session))
             }
         }

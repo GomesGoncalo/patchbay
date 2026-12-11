@@ -99,7 +99,7 @@ impl End {
     }
 
     /// Whether this is an actual device, which the user may want to name,
-    /// rather than something lanaudio offers to create.
+    /// rather than something patchbay offers to create.
     pub fn can_be_renamed(&self) -> bool {
         match self {
             Self::From(
@@ -531,11 +531,11 @@ pub fn ports(side: Side, snapshot: &Snapshot, pipeline: &Pipeline) -> Vec<Port> 
 
 /// How to add a virtual camera. It needs root, which is left to the user.
 fn add_camera_command(number: usize) -> String {
-    format!("sudo v4l2loopback-ctl add -x 1 -n \"lanaudio {number}\"")
+    format!("sudo v4l2loopback-ctl add -x 1 -n \"patchbay {number}\"")
 }
 
 /// The same when the kernel module is not loaded yet.
-pub const LOAD_LOOPBACK: &str = "sudo modprobe v4l2loopback exclusive_caps=1 card_label=lanaudio";
+pub const LOAD_LOOPBACK: &str = "sudo modprobe v4l2loopback exclusive_caps=1 card_label=patchbay";
 
 /// Advice for a column that has no virtual camera free to receive video. Each
 /// one takes a single wire, so two sources need two cameras.
@@ -828,7 +828,7 @@ mod tests {
         assert_eq!(hint(Side::There, &snapshot, &pipeline), None);
         pipeline.add(wire(2, 5)).unwrap();
         let full = hint(Side::There, &snapshot, &pipeline).unwrap();
-        assert!(full.contains("v4l2loopback-ctl add -x 1 -n \"lanaudio 3\""));
+        assert!(full.contains("v4l2loopback-ctl add -x 1 -n \"patchbay 3\""));
     }
 
     #[test]

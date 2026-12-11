@@ -5,14 +5,14 @@
 
 use std::time::{Duration, Instant};
 
-use lanaudio::audio::Audio;
-use lanaudio::buffer::bytes_for_ms;
-use lanaudio::engine::Engine;
-use lanaudio::pipeline::{Pipeline, Route};
-use lanaudio::preview::Listening;
-use lanaudio::pulse::{PulsePlayer, PulseRecorder};
-use lanaudio::relay::{Player, Recorder, Relay, Status, Timing};
-use lanaudio::server::{self, AudioServer, Label, Pactl, SessionId};
+use patchbay::audio::Audio;
+use patchbay::buffer::bytes_for_ms;
+use patchbay::engine::Engine;
+use patchbay::pipeline::{Pipeline, Route};
+use patchbay::preview::Listening;
+use patchbay::pulse::{PulsePlayer, PulseRecorder};
+use patchbay::relay::{Player, Recorder, Relay, Status, Timing};
+use patchbay::server::{self, AudioServer, Label, Pactl, SessionId};
 
 /// A square wave, loud enough to tell apart from silence.
 fn tone() -> Vec<u8> {

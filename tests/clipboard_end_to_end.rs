@@ -1,5 +1,5 @@
-//! Two desktops stand in for the two computers. Set `LANAUDIO_TEST_DISPLAY_A`
-//! and `LANAUDIO_TEST_DISPLAY_B` to the Wayland displays of two throwaway sway
+//! Two desktops stand in for the two computers. Set `PATCHBAY_TEST_DISPLAY_A`
+//! and `PATCHBAY_TEST_DISPLAY_B` to the Wayland displays of two throwaway sway
 //! sessions, since their clipboards get overwritten.
 #![allow(clippy::unwrap_used)]
 
@@ -8,10 +8,10 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use lanaudio::clipboard::{self, ClipboardPipe};
-use lanaudio::relay::Status;
-use lanaudio::server::SessionId;
-use lanaudio::video::backend::local_script;
+use patchbay::clipboard::{self, ClipboardPipe};
+use patchbay::relay::Status;
+use patchbay::server::SessionId;
+use patchbay::video::backend::local_script;
 
 fn copy(display: &str, text: &str) {
     let mut wl_copy = Command::new("wl-copy")
@@ -50,8 +50,8 @@ fn wait_until(what: &str, done: impl Fn() -> bool) {
 #[test]
 #[ignore = "needs two throwaway desktops"]
 fn text_copied_on_either_side_can_be_pasted_on_the_other() {
-    let a = std::env::var("LANAUDIO_TEST_DISPLAY_A").unwrap();
-    let b = std::env::var("LANAUDIO_TEST_DISPLAY_B").unwrap();
+    let a = std::env::var("PATCHBAY_TEST_DISPLAY_A").unwrap();
+    let b = std::env::var("PATCHBAY_TEST_DISPLAY_B").unwrap();
     let session = SessionId(std::process::id());
     copy(&a, "already on a");
     copy(&b, "already on b");

@@ -10,17 +10,17 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
-use lanaudio::remote::watchdog_command;
-use lanaudio::server::SessionId;
+use patchbay::remote::watchdog_command;
+use patchbay::server::SessionId;
 
 const SESSION: SessionId = SessionId(0x1234);
 
 /// Lists two modules of ours and one of someone else's, and logs unloads.
 const FAKE_PACTL: &str = r#"#!/bin/sh
 if [ "$1" = list ]; then
-  printf '5\tmodule-null-sink\tsink_name=lanaudio_00001234_0_feed\n'
-  printf '6\tmodule-null-sink\tsink_name=lanaudio_99999999_0_feed\n'
-  printf '7\tmodule-remap-source\tmaster=lanaudio_00001234_0_feed.monitor\n'
+  printf '5\tmodule-null-sink\tsink_name=patchbay_00001234_0_feed\n'
+  printf '6\tmodule-null-sink\tsink_name=patchbay_99999999_0_feed\n'
+  printf '7\tmodule-remap-source\tmaster=patchbay_00001234_0_feed.monitor\n'
 else
   echo "$2" >> "$FAKE_LOG"
 fi
@@ -33,7 +33,7 @@ struct Watchdog {
 
 impl Watchdog {
     fn start(name: &str) -> Self {
-        let dir = env::temp_dir().join(format!("lanaudio-wd-{name}-{}", std::process::id()));
+        let dir = env::temp_dir().join(format!("patchbay-wd-{name}-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let pactl = dir.join("pactl");
         fs::write(&pactl, FAKE_PACTL).unwrap();

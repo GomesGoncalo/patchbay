@@ -44,7 +44,7 @@ pub fn quote(word: &str) -> String {
 
 /// The remote command line that runs `script` in bash with `args`.
 pub fn bash_command(script: &str, args: &[&str]) -> String {
-    let mut command = format!("exec bash -c {} lanaudio", quote(script));
+    let mut command = format!("exec bash -c {} patchbay", quote(script));
     for arg in args {
         command.push(' ');
         command.push_str(&quote(arg));

@@ -10,10 +10,10 @@ use std::process::Stdio;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use lanaudio::capture::Timestamped;
-use lanaudio::relay::Status;
-use lanaudio::serial::{Baud, SerialPipe, device_command_here, virtual_port_command_here};
-use lanaudio::server::SessionId;
+use patchbay::capture::Timestamped;
+use patchbay::relay::Status;
+use patchbay::serial::{Baud, SerialPipe, device_command_here, virtual_port_command_here};
+use patchbay::server::SessionId;
 
 const SESSION: SessionId = SessionId(3);
 
@@ -45,7 +45,7 @@ fn read_exactly(mut from: impl Read + Send + 'static, length: usize) -> Vec<u8> 
 
 #[test]
 fn bytes_flow_both_ways_and_the_virtual_port_is_removed() {
-    let dir = std::env::temp_dir().join(format!("lanaudio-serial-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("patchbay-serial-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let hardware: PathBuf = dir.join("hardware");
     let mirrored: PathBuf = dir.join("mirrored");

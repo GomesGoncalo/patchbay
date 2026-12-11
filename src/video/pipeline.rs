@@ -364,7 +364,7 @@ mod tests {
         let args = encode_args(&capture(2), true, Quality::Medium, SESSION).join(" ");
         assert!(args.contains("-input_format mjpeg -framerate 30 -video_size 1280x720"));
         assert!(args.contains("-i /dev/video2"));
-        assert!(args.ends_with("-metadata comment=lanaudio_00000007_ -f mpegts -"));
+        assert!(args.ends_with("-metadata comment=patchbay_00000007_ -f mpegts -"));
     }
 
     #[test]
@@ -391,7 +391,7 @@ mod tests {
     fn decoder_writes_into_the_loopback() {
         let args = decode_args(VideoNode(9), false, SESSION).join(" ");
         assert!(args.ends_with("-f v4l2 /dev/video9"));
-        assert!(args.contains("comment=lanaudio_00000007_"));
+        assert!(args.contains("comment=patchbay_00000007_"));
         assert!(!args.contains("hflip"));
     }
 

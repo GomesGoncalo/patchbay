@@ -44,7 +44,7 @@ impl Prompt {
 pub fn run(prompt: Prompt) -> ExitCode {
     let accepted = Rc::new(Cell::new(false));
     let app = adw::Application::builder()
-        .application_id("io.github.lanaudio.Askpass")
+        .application_id("io.github.patchbay.Askpass")
         .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
         .build();
     let outcome = Rc::clone(&accepted);
@@ -93,7 +93,7 @@ fn show(app: &adw::Application, prompt: &Prompt, accepted: &Rc<Cell<bool>>) {
 
     let window = adw::ApplicationWindow::builder()
         .application(app)
-        .title("lanaudio: SSH")
+        .title("patchbay: SSH")
         .resizable(false)
         .content(&content)
         .build();

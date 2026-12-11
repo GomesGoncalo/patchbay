@@ -115,7 +115,7 @@ struct App {
 pub fn run() -> ExitCode {
     log::start();
     let app = adw::Application::builder()
-        .application_id("io.github.lanaudio")
+        .application_id("io.github.patchbay")
         .build();
     app.connect_activate(|app| match app.active_window() {
         Some(window) => window.present(),
@@ -236,14 +236,14 @@ impl App {
 
         let window = adw::ApplicationWindow::builder()
             .application(application)
-            .title("lanaudio")
+            .title("patchbay")
             .default_width(960)
             .default_height(640)
             .content(&view)
             .build();
 
         let askpass = std::env::current_exe().ok();
-        let config_file = std::env::var_os("LANAUDIO_SSH_CONFIG").map(PathBuf::from);
+        let config_file = std::env::var_os("PATCHBAY_SSH_CONFIG").map(PathBuf::from);
         let taps = Taps::default();
         let for_wires = taps.clone();
         let controller =

@@ -52,7 +52,7 @@ impl SerialPort {
     /// The name of the virtual port that mirrors this one on the other side.
     pub fn virtual_name(&self) -> String {
         let name = self.0.rsplit('/').next().unwrap_or(&self.0);
-        format!("lanaudio-{name}")
+        format!("patchbay-{name}")
     }
 }
 
@@ -216,7 +216,7 @@ pub fn device_command_here(port: &str, baud: Baud, session: SessionId) -> Comman
     let (rate, marker) = (baud.rate().to_string(), marker(session));
     local(
         "bash",
-        &["-c", DEVICE_SCRIPT, "lanaudio", port, &rate, &marker],
+        &["-c", DEVICE_SCRIPT, "patchbay", port, &rate, &marker],
     )
 }
 
@@ -365,7 +365,7 @@ mod tests {
     fn a_node_is_written_in_full() {
         let port: SerialPort = "ttyUSB0".parse().unwrap();
         assert_eq!(port.to_string(), "/dev/ttyUSB0");
-        assert_eq!(port.virtual_name(), "lanaudio-ttyUSB0");
+        assert_eq!(port.virtual_name(), "patchbay-ttyUSB0");
     }
 
     #[test]
@@ -391,6 +391,6 @@ mod tests {
         assert!(devices[0].accessible);
         assert_eq!(devices[1].label, "FT232R (/dev/ttyUSB0)");
         assert!(!devices[1].accessible);
-        assert_eq!(devices[1].port.virtual_name(), "lanaudio-usb-ft-port0");
+        assert_eq!(devices[1].port.virtual_name(), "patchbay-usb-ft-port0");
     }
 }

@@ -125,7 +125,7 @@ mod tests {
     const OUTPUT: &str = "video2\t0\tcapture\tyes\t/dev/v4l/by-id/usb-hdmi\t8-1\tHDMI capture\n\
                           video0\t0\tcapture\tno\t/dev/video0\t\tUSB camera\n\
                           video1\t1\tcapture\tno\t/dev/video1\t\tUSB camera\n\
-                          video10\t0\tloopback\tno\t/dev/video10\t\tlanaudio\n\
+                          video10\t0\tloopback\tno\t/dev/video10\t\tpatchbay\n\
                           nonsense\n";
 
     #[test]
@@ -137,7 +137,7 @@ mod tests {
             devices.loopbacks,
             [LoopbackDevice {
                 node: VideoNode(10),
-                label: "lanaudio".into()
+                label: "patchbay".into()
             }]
         );
     }

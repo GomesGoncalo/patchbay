@@ -32,7 +32,7 @@ impl App {
             .consequences(&self.state.borrow().config.pipeline)
             .unwrap_or_default();
         let body = format!(
-            "Each time lanaudio opens it will connect and start your wires, \
+            "Each time patchbay opens it will connect and start your wires, \
              including ones you add later, without asking again.\n\n{wires}"
         );
         let app = self.clone();
@@ -74,14 +74,14 @@ impl App {
 
     pub(super) fn file_dialog(title: &str) -> gtk::FileDialog {
         let json = gtk::FileFilter::new();
-        json.set_name(Some("lanaudio setups (*.json)"));
+        json.set_name(Some("patchbay setups (*.json)"));
         json.add_pattern("*.json");
         let filters = gio::ListStore::new::<gtk::FileFilter>();
         filters.append(&json);
         gtk::FileDialog::builder()
             .title(title)
             .filters(&filters)
-            .initial_name("lanaudio.json")
+            .initial_name("patchbay.json")
             .build()
     }
 

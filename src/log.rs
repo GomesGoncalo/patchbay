@@ -72,12 +72,12 @@ impl Log {
 
 static LOG: OnceLock<(PathBuf, Mutex<Log>)> = OnceLock::new();
 
-/// `$XDG_STATE_HOME/lanaudio/lanaudio.log`, falling back to `~/.local/state`.
+/// `$XDG_STATE_HOME/patchbay/patchbay.log`, falling back to `~/.local/state`.
 fn default_path() -> Option<PathBuf> {
     let base = env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .or_else(|| env::var_os("HOME").map(|home| Path::new(&home).join(".local/state")))?;
-    Some(base.join("lanaudio/lanaudio.log"))
+    Some(base.join("patchbay/patchbay.log"))
 }
 
 /// Starts logging. Until then, as in tests, [`line`] does nothing.
@@ -87,7 +87,7 @@ pub fn start() {
         && let Ok(log) = Log::open(path.clone(), LIMIT)
     {
         let _ = LOG.set((path, Mutex::new(log)));
-        line(concat!("lanaudio ", env!("CARGO_PKG_VERSION"), " started"));
+        line(concat!("patchbay ", env!("CARGO_PKG_VERSION"), " started"));
     }
 }
 
@@ -143,7 +143,7 @@ mod tests {
 
     fn temporary(name: &str) -> PathBuf {
         env::temp_dir()
-            .join(format!("lanaudio-log-{name}-{}", std::process::id()))
+            .join(format!("patchbay-log-{name}-{}", std::process::id()))
             .join("x.log")
     }
 

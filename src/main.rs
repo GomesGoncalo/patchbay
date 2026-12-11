@@ -1,7 +1,7 @@
 use std::process::ExitCode;
 
-use lanaudio::askpass::{self, Prompt};
-use lanaudio::ssh::ASKPASS_MARKER;
+use patchbay::askpass::{self, Prompt};
+use patchbay::ssh::ASKPASS_MARKER;
 
 fn main() -> ExitCode {
     if std::env::var_os(ASKPASS_MARKER).is_some() {
@@ -9,5 +9,5 @@ fn main() -> ExitCode {
         let kind = std::env::var("SSH_ASKPASS_PROMPT").ok();
         return askpass::run(Prompt::parse(&message, kind.as_deref()));
     }
-    lanaudio::ui::run()
+    patchbay::ui::run()
 }

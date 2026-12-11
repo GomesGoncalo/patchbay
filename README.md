@@ -1,4 +1,4 @@
-# lanaudio
+# patchbay
 
 Pipe audio, video and serial ports between this computer and another one over
 SSH, by drawing wires between them.
@@ -17,7 +17,7 @@ To add it to your application launcher:
 
 ```bash
 cargo install --path .
-install -Dm644 lanaudio.desktop ~/.local/share/applications/lanaudio.desktop
+install -Dm644 patchbay.desktop ~/.local/share/applications/patchbay.desktop
 ```
 
 ## Use
@@ -31,7 +31,7 @@ install -Dm644 lanaudio.desktop ~/.local/share/applications/lanaudio.desktop
 4. Click a wire to see its status, change its settings, or remove it.
 
 If the connection drops, because the other computer slept or the network went
-away, lanaudio reconnects and restores the wires. It never pops up a password
+away, patchbay reconnects and restores the wires. It never pops up a password
 dialog on its own: if the login needs one, press **Connect**. A wire that fails
 is retried, less often each time. Unplugging an audio device fails its wires
 until it is back; they never switch to a different device. A virtual microphone
@@ -72,7 +72,7 @@ with this on.
 
 ## Connecting on startup
 
-Tick **Connect on startup** at the bottom of the window and lanaudio connects
+Tick **Connect on startup** at the bottom of the window and patchbay connects
 and starts your wires as soon as it opens. Because that happens without the
 usual question, it asks once when you turn it on. If logging in needs a
 password, you are still prompted for it.
@@ -86,11 +86,11 @@ Click a device, then **Rename…** to call it something you'll recognise, such a
 "STB" instead of "HDMI to U3 capture Analog Stereo", or **Hide** to take away one
 you never use. **Show hidden** at the bottom of a column brings them back into
 view so you can unhide them. A device with a wire is always shown. Names,
-hidden devices and collapsed groups are kept in `~/.config/lanaudio/devices.json`.
+hidden devices and collapsed groups are kept in `~/.config/patchbay/devices.json`.
 
 ## When something goes wrong
 
-lanaudio keeps a log in `~/.local/state/lanaudio/lanaudio.log`: connections,
+patchbay keeps a log in `~/.local/state/patchbay/patchbay.log`: connections,
 wires starting and failing, and everything the programs it runs complain about.
 It never contains what goes through a wire. **Open log** appears next to a failed
 wire.
@@ -104,7 +104,7 @@ It also draws the speed over the last minute as a row of bars, so a stall shows 
 
 ## Notifications
 
-While the window is not in front, lanaudio sends a desktop notification when the
+While the window is not in front, patchbay sends a desktop notification when the
 connection is lost or comes back, and when a wire stops working or works again.
 A wire that keeps failing and being retried is reported once, and while the
 connection is down only the connection is reported, not every wire on it.
@@ -123,7 +123,7 @@ don't want something to reach the other computer. Both computers need
 Select a running video wire and press **Screenshot**, or **Record** and later
 **Stop recording** to get an MP4. Select a serial wire and press **Log to file**
 to keep everything the device says, with the time on each line. It all goes to
-`~/Videos/lanaudio` on this computer, whichever way the wire runs. If a wire
+`~/Videos/patchbay` on this computer, whichever way the wire runs. If a wire
 restarts while recording, the recording ends there and stays as a `.ts` file.
 
 ## Muting
@@ -172,24 +172,24 @@ The other computer:
 ### Virtual cameras
 
 Receiving video needs a v4l2loopback device on the receiving side. Creating one
-needs root, so lanaudio leaves that to you:
+needs root, so patchbay leaves that to you:
 
 ```bash
-sudo modprobe v4l2loopback exclusive_caps=1 card_label=lanaudio
+sudo modprobe v4l2loopback exclusive_caps=1 card_label=patchbay
 ```
 
 Each virtual camera takes one source. To feed, say, a webcam and a set-top box
 capture separately, add a second one:
 
 ```bash
-sudo v4l2loopback-ctl add -x 1 -n "lanaudio stb"
+sudo v4l2loopback-ctl add -x 1 -n "patchbay stb"
 ```
 
 `exclusive_caps=1` (`-x 1`) is what makes browsers list the camera.
 
 ### Serial ports
 
-The mirrored port appears at `$XDG_RUNTIME_DIR/lanaudio-<name>`, where `<name>`
+The mirrored port appears at `$XDG_RUNTIME_DIR/patchbay-<name>`, where `<name>`
 is the device's entry in `/dev/serial/by-id`, so it does not change when ports
 are renumbered. Click the wire to see the exact path. Opening the real port
 usually requires being in the `dialout` or `uucp` group.
@@ -203,7 +203,7 @@ flashing boards that rely on auto-reset will not work.
 One SSH connection carries everything, so no ports are opened.
 
 - **Audio:** the other computer's PulseAudio socket is forwarded here, and
-  lanaudio talks to it like any local client. Each wire keeps at most about
+  patchbay talks to it like any local client. Each wire keeps at most about
   80 ms queued and drops the oldest audio after a stall.
 - **Video:** `ffmpeg` encodes low latency H.264 on one side and decodes into the
   virtual camera on the other.
@@ -226,8 +226,8 @@ Tests that need real services are ignored by default:
 cargo test -- --ignored --test-threads=1
 ```
 
-They also read `LANAUDIO_TEST_SSH_CONFIG`, an ssh config defining a host called
-`lanaudio-test`, and `LANAUDIO_TEST_LOOPBACK`, an unused v4l2loopback device.
+They also read `PATCHBAY_TEST_SSH_CONFIG`, an ssh config defining a host called
+`patchbay-test`, and `PATCHBAY_TEST_LOOPBACK`, an unused v4l2loopback device.
 Without those, the tests that need them fail.
 
-`LANAUDIO_SSH_CONFIG` makes the app use another ssh config file.
+`PATCHBAY_SSH_CONFIG` makes the app use another ssh config file.

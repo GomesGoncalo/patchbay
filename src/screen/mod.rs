@@ -215,7 +215,7 @@ mod tests {
                 "1280",
                 "720",
                 "4000",
-                "lanaudio_00000007_"
+                "patchbay_00000007_"
             ]
         );
     }
@@ -223,7 +223,7 @@ mod tests {
     /// Runs the screen list against a pretend sway.
     fn list_with_fake_sway(outputs: &str) -> (String, bool) {
         let dir = std::env::temp_dir().join(format!(
-            "lanaudio-screens-{}-{}",
+            "patchbay-screens-{}-{}",
             std::process::id(),
             outputs.len()
         ));

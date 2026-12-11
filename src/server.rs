@@ -124,7 +124,7 @@ impl Label {
     }
 
     fn property(&self, key: &str) -> String {
-        format!("{key}=\"device.description='lanaudio: {}'\"", self.0)
+        format!("{key}=\"device.description='patchbay: {}'\"", self.0)
     }
 }
 
@@ -274,11 +274,11 @@ mod tests {
     fn mic_is_a_null_sink_plus_a_source_remapping_it() {
         let fake = Fake::default();
         let mic = create_mic(&fake, SESSION, 3, &Label::new("Shure")).unwrap();
-        assert_eq!(mic.feed.as_str(), "lanaudio_000000ab_3_feed");
+        assert_eq!(mic.feed.as_str(), "patchbay_000000ab_3_feed");
         let calls = fake.calls.borrow();
         assert!(calls[0].starts_with("load-module module-null-sink"));
-        assert!(calls[1].contains("master=lanaudio_000000ab_3_feed.monitor"));
-        assert!(calls[1].contains("device.description='lanaudio: Shure'"));
+        assert!(calls[1].contains("master=patchbay_000000ab_3_feed.monitor"));
+        assert!(calls[1].contains("device.description='patchbay: Shure'"));
     }
 
     #[test]
@@ -310,7 +310,7 @@ mod tests {
         let speaker = create_speaker(&Fake::default(), SESSION, 1, &Label::new("s")).unwrap();
         assert_eq!(
             speaker.monitor.as_str(),
-            "lanaudio_000000ab_1_speaker.monitor"
+            "patchbay_000000ab_1_speaker.monitor"
         );
     }
 
@@ -322,9 +322,9 @@ mod tests {
     #[test]
     fn only_our_stale_modules_are_removed_newest_first() {
         let fake = Fake {
-            listing: "5\tmodule-null-sink\tsink_name=lanaudio_x\n\
+            listing: "5\tmodule-null-sink\tsink_name=patchbay_x\n\
                       6\tmodule-null-sink\tsink_name=obs\n\
-                      7\tmodule-remap-source\tmaster=lanaudio_x.monitor\n",
+                      7\tmodule-remap-source\tmaster=patchbay_x.monitor\n",
             ..Fake::default()
         };
         assert_eq!(remove_stale(&fake).unwrap(), 2);

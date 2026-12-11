@@ -227,9 +227,9 @@ mod tests {
 
     #[test]
     fn a_missing_program_is_named() {
-        let error = Process::spawn(&mut Command::new("lanaudio-no-such-program"))
+        let error = Process::spawn(&mut Command::new("patchbay-no-such-program"))
             .err()
             .unwrap();
-        assert!(error.contains("lanaudio-no-such-program"), "{error}");
+        assert!(error.contains("patchbay-no-such-program"), "{error}");
     }
 }

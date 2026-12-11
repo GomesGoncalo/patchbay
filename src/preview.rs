@@ -70,7 +70,7 @@ impl Listening {
 
 fn player_args(capture: &CapturePath) -> Vec<String> {
     let path = capture.to_string();
-    let title = "lanaudio preview";
+    let title = "patchbay preview";
     [
         "-hide_banner",
         "-loglevel",

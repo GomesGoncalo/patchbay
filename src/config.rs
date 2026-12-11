@@ -249,12 +249,12 @@ impl Config {
     }
 }
 
-/// `$XDG_CONFIG_HOME/lanaudio/config.json`, falling back to `~/.config`.
+/// `$XDG_CONFIG_HOME/patchbay/config.json`, falling back to `~/.config`.
 pub fn default_path() -> Option<PathBuf> {
     let base = env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| env::var_os("HOME").map(|home| Path::new(&home).join(".config")))?;
-    Some(base.join("lanaudio/config.json"))
+    Some(base.join("patchbay/config.json"))
 }
 
 #[cfg(test)]
@@ -384,7 +384,7 @@ mod tests {
 
     #[test]
     fn saves_and_loads_and_treats_missing_as_empty() {
-        let dir = env::temp_dir().join(format!("lanaudio-config-test-{}", std::process::id()));
+        let dir = env::temp_dir().join(format!("patchbay-config-test-{}", std::process::id()));
         let path = dir.join("nested/config.json");
         assert_eq!(Config::load(&path).unwrap(), Config::default());
         sample().save(&path).unwrap();

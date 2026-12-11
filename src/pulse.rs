@@ -41,7 +41,7 @@ impl Connection {
     fn open(server: &AudioServer, direction: Direction) -> Result<Self, String> {
         let mut mainloop = Mainloop::new().ok_or("cannot create an audio loop")?;
         let mut context =
-            Context::new(&mainloop, "lanaudio").ok_or("cannot create an audio client")?;
+            Context::new(&mainloop, "patchbay").ok_or("cannot create an audio client")?;
         context
             .connect(server.address().as_deref(), context::FlagSet::NOFLAGS, None)
             .map_err(|e| format!("cannot reach the audio server: {e}"))?;
@@ -63,7 +63,7 @@ impl Connection {
             channels: CHANNELS,
             rate: SAMPLE_RATE,
         };
-        let stream = Stream::new(&mut context, "lanaudio route", &spec, None)
+        let stream = Stream::new(&mut context, "patchbay route", &spec, None)
             .ok_or("cannot create an audio stream")?;
         let mut connection = Self {
             stream,

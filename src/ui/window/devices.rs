@@ -60,7 +60,7 @@ impl App {
         entry.set_activates_default(true);
         let dialog = adw::AlertDialog::new(
             Some("Rename this device"),
-            Some("Only changes what lanaudio calls it. Leave empty to use its own name."),
+            Some("Only changes what patchbay calls it. Leave empty to use its own name."),
         );
         dialog.set_extra_child(Some(&entry));
         dialog.add_responses(&[("cancel", "Cancel"), ("rename", "Rename")]);

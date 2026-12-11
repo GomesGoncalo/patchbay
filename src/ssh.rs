@@ -28,7 +28,7 @@ const LOGIN_LIMIT: Duration = Duration::from_secs(120);
 const CLEANUP_LIMIT: Duration = Duration::from_secs(5);
 
 /// Set on the askpass program's environment so it knows its role.
-pub const ASKPASS_MARKER: &str = "LANAUDIO_ASKPASS";
+pub const ASKPASS_MARKER: &str = "PATCHBAY_ASKPASS";
 
 /// What to do if logging in needs something from the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,7 +115,7 @@ pub struct Session {
 /// A private directory for the control and audio sockets.
 fn socket_dir(session: SessionId) -> io::Result<PathBuf> {
     let base = env::var_os("XDG_RUNTIME_DIR").map_or_else(env::temp_dir, PathBuf::from);
-    let dir = base.join(format!("lanaudio-{:08x}", session.0));
+    let dir = base.join(format!("patchbay-{:08x}", session.0));
     fs::DirBuilder::new().mode(0o700).create(&dir)?;
     Ok(dir)
 }

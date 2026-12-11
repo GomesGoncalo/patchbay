@@ -1,5 +1,5 @@
 //! Needs an SSH server whose host has a running audio server. Point
-//! `LANAUDIO_TEST_SSH_CONFIG` at an ssh config defining the host `lanaudio-test`.
+//! `PATCHBAY_TEST_SSH_CONFIG` at an ssh config defining the host `patchbay-test`.
 
 #![allow(clippy::unwrap_used)]
 
@@ -9,16 +9,16 @@ use std::process::Stdio;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use lanaudio::serial::{
+use patchbay::serial::{
     Baud, SerialPipe, device_command_here, remote_virtual_port, virtual_port_command_here,
 };
-use lanaudio::server::{self, Label, SessionId};
-use lanaudio::ssh::{Login, Options, Session};
+use patchbay::server::{self, Label, SessionId};
+use patchbay::ssh::{Login, Options, Session};
 
 fn options() -> Options {
-    let config = std::env::var_os("LANAUDIO_TEST_SSH_CONFIG").unwrap();
+    let config = std::env::var_os("PATCHBAY_TEST_SSH_CONFIG").unwrap();
     Options {
-        host: "lanaudio-test".parse().unwrap(),
+        host: "patchbay-test".parse().unwrap(),
         session: SessionId(std::process::id()),
         login: Login::Default,
         config_file: Some(PathBuf::from(config)),
@@ -63,7 +63,7 @@ fn serial_scripts_work_over_ssh() {
     let mut options = options();
     options.session = SessionId(std::process::id().wrapping_add(1));
     let session = Session::open(&options).unwrap();
-    let dir = std::env::temp_dir().join(format!("lanaudio-ssh-serial-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("patchbay-ssh-serial-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let (there, here) = (dir.join("there"), dir.join("here"));
 

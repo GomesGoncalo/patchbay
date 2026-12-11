@@ -8,11 +8,11 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use lanaudio::capture;
-use lanaudio::domain::VideoNode;
-use lanaudio::relay::Status;
-use lanaudio::server::SessionId;
-use lanaudio::video::pipeline::{
+use patchbay::capture;
+use patchbay::domain::VideoNode;
+use patchbay::relay::Status;
+use patchbay::server::SessionId;
+use patchbay::video::pipeline::{
     PROGRESS_ARGS, Quality, VideoPipe, blank_args, decode_args, encode_args,
 };
 
@@ -54,7 +54,7 @@ fn count(frames: &Path) -> usize {
 #[test]
 #[ignore = "needs ffmpeg"]
 fn frames_from_the_encoder_come_out_of_the_decoder() {
-    let frames = std::env::temp_dir().join(format!("lanaudio-frames-{}", std::process::id()));
+    let frames = std::env::temp_dir().join(format!("patchbay-frames-{}", std::process::id()));
     let _pipe = VideoPipe::start(encoder(2, &[]), decoder(&frames)).unwrap();
     // Two seconds at 30 fps is 60 frames. Up to a second is deliberately thrown
     // away while probing, so that live video does not start out delayed.
@@ -70,7 +70,7 @@ fn frames_from_the_encoder_come_out_of_the_decoder() {
 #[test]
 #[ignore = "needs ffmpeg"]
 fn a_hidden_source_still_sends_frames() {
-    let frames = std::env::temp_dir().join(format!("lanaudio-blank-{}", std::process::id()));
+    let frames = std::env::temp_dir().join(format!("patchbay-blank-{}", std::process::id()));
     let mut blank = Command::new("ffmpeg");
     blank.args(blank_args(Quality::Low, SessionId(1)));
     let pipe = VideoPipe::start(blank, decoder(&frames)).unwrap();
@@ -86,7 +86,7 @@ fn a_hidden_source_still_sends_frames() {
 #[test]
 #[ignore = "needs ffmpeg"]
 fn a_running_wire_can_be_recorded_and_screenshotted() {
-    let dir = std::env::temp_dir().join(format!("lanaudio-capture-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("patchbay-capture-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let (clip, picture) = (dir.join("clip.ts"), dir.join("shot.png"));
     let pipe = VideoPipe::start(encoder(30, &["-re"]), decoder(&dir.join("frames"))).unwrap();
@@ -114,11 +114,11 @@ fn a_running_wire_can_be_recorded_and_screenshotted() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// Set `LANAUDIO_TEST_LOOPBACK=/dev/videoN` to an unused v4l2loopback device.
+/// Set `PATCHBAY_TEST_LOOPBACK=/dev/videoN` to an unused v4l2loopback device.
 #[test]
 #[ignore = "needs a v4l2loopback device"]
 fn video_can_be_read_back_from_a_virtual_camera() {
-    let node: VideoNode = std::env::var("LANAUDIO_TEST_LOOPBACK")
+    let node: VideoNode = std::env::var("PATCHBAY_TEST_LOOPBACK")
         .unwrap()
         .parse()
         .unwrap();
