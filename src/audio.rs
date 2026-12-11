@@ -82,6 +82,14 @@ impl Audio {
     /// Fails for video routes, which this does not handle.
     pub fn start(&mut self, route: &Route, settings: Settings) -> Result<AudioRoute, String> {
         let (relay, created) = match route {
+            Route::Monitor { input, play_on } => {
+                let relay = Self::relay(
+                    (&self.local, input.clone()),
+                    (&self.local, play_on.clone()),
+                    settings,
+                );
+                (relay, Created::Nothing)
+            }
             Route::SendInput { input } => {
                 let label = server::list_inputs(&self.local)
                     .map_err(|e| e.to_string())?

@@ -18,9 +18,23 @@ use crate::video::pipeline::VideoPipe;
 
 pub struct SshConnector {
     /// Program `ssh` runs when it needs a password.
-    pub askpass: Option<PathBuf>,
+    askpass: Option<PathBuf>,
     /// Alternative to `~/.ssh/config`.
-    pub config_file: Option<PathBuf>,
+    config_file: Option<PathBuf>,
+    /// Wires that stay on this computer, which run with or without a link.
+    local: Engine<Audio>,
+}
+
+impl SshConnector {
+    pub fn new(askpass: Option<PathBuf>, config_file: Option<PathBuf>) -> Self {
+        // Local wires never use the "remote" server or create anything on it.
+        let audio = Audio::new(AudioServer::Local, AudioServer::Local, new_session_id());
+        Self {
+            askpass,
+            config_file,
+            local: Engine::new(audio),
+        }
+    }
 }
 
 pub struct SshLink {
@@ -54,7 +68,8 @@ impl Backend for Media {
 
     fn start(&mut self, route: &Route, settings: Settings) -> Result<Carrier, String> {
         match route {
-            Route::SendInput { .. }
+            Route::Monitor { .. }
+            | Route::SendInput { .. }
             | Route::ReceiveNewSpeaker { .. }
             | Route::MirrorOutput { .. } => self.audio.start(route, settings).map(Carrier::Audio),
             Route::SendVideo { .. } | Route::ReceiveVideo { .. } => self
@@ -106,6 +121,14 @@ impl Connector for SshConnector {
             engine: Engine::new(media),
             session,
         })
+    }
+
+    fn apply_local(&mut self, pipeline: &Pipeline) {
+        self.local.apply(pipeline);
+    }
+
+    fn local_routes(&self) -> Vec<(Route, Status)> {
+        self.local.statuses()
     }
 
     fn local_inventory(&mut self) -> Inventory {

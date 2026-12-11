@@ -1,5 +1,5 @@
-//! The pipeline the user assembles: wires from an [`Outlet`] on one computer to
-//! an [`Inlet`] on the other.
+//! The pipeline the user assembles: wires from an [`Outlet`] to an [`Inlet`],
+//! usually on the other computer.
 
 use std::collections::HashMap;
 
@@ -69,12 +69,19 @@ pub enum Inlet {
 pub enum Direction {
     ToRemote,
     ToLocal,
+    /// Stays on this computer, so needs no connection.
+    WithinLocal,
 }
 
 /// A wire that makes sense. [`Route::connect`] is the only way to join an outlet
 /// to an inlet, so a route between incompatible ends cannot exist.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Route {
+    /// Hear an input of this computer on one of its own outputs.
+    Monitor {
+        input: SourceName,
+        play_on: SinkName,
+    },
     SendInput {
         input: SourceName,
     },
@@ -102,6 +109,10 @@ pub struct Incompatible;
 impl Route {
     pub fn connect(from: &Outlet, to: &Inlet) -> Result<Self, Incompatible> {
         match (from, to) {
+            (Outlet::LocalInput(input), Inlet::LocalOutput(play_on)) => Ok(Self::Monitor {
+                input: input.clone(),
+                play_on: play_on.clone(),
+            }),
             (Outlet::LocalInput(input), Inlet::RemoteNewMic) => Ok(Self::SendInput {
                 input: input.clone(),
             }),
@@ -132,7 +143,9 @@ impl Route {
 
     pub fn outlet(&self) -> Outlet {
         match self {
-            Self::SendInput { input } => Outlet::LocalInput(input.clone()),
+            Self::Monitor { input, .. } | Self::SendInput { input } => {
+                Outlet::LocalInput(input.clone())
+            }
             Self::ReceiveNewSpeaker { .. } => Outlet::RemoteNewSpeaker,
             Self::MirrorOutput { remote, .. } => Outlet::RemoteOutput(remote.clone()),
             Self::SendVideo { capture, .. } => Outlet::LocalCapture(*capture),
@@ -143,9 +156,9 @@ impl Route {
     pub fn inlet(&self) -> Inlet {
         match self {
             Self::SendInput { .. } => Inlet::RemoteNewMic,
-            Self::ReceiveNewSpeaker { play_on } | Self::MirrorOutput { play_on, .. } => {
-                Inlet::LocalOutput(play_on.clone())
-            }
+            Self::Monitor { play_on, .. }
+            | Self::ReceiveNewSpeaker { play_on }
+            | Self::MirrorOutput { play_on, .. } => Inlet::LocalOutput(play_on.clone()),
             Self::SendVideo { loopback, .. } => Inlet::RemoteLoopback(*loopback),
             Self::ReceiveVideo { loopback, .. } => Inlet::LocalLoopback(*loopback),
         }
@@ -153,6 +166,7 @@ impl Route {
 
     pub fn direction(&self) -> Direction {
         match self {
+            Self::Monitor { .. } => Direction::WithinLocal,
             Self::SendInput { .. } | Self::SendVideo { .. } => Direction::ToRemote,
             Self::ReceiveNewSpeaker { .. }
             | Self::MirrorOutput { .. }
@@ -199,6 +213,14 @@ impl Pipeline {
     pub fn remove(&mut self, route: &Route) {
         self.routes.retain(|r| r != route);
         self.settings.remove(route);
+    }
+
+    /// The wires for which `keep` is true, with their settings.
+    pub fn only(&self, keep: impl Fn(&Route) -> bool) -> Self {
+        let mut subset = self.clone();
+        subset.routes.retain(&keep);
+        subset.settings.retain(|route, _| keep(route));
+        subset
     }
 
     pub fn settings(&self, route: &Route) -> Settings {
@@ -250,13 +272,13 @@ mod tests {
     }
 
     #[test]
-    fn only_the_five_sensible_pairs_connect() {
+    fn only_the_six_sensible_pairs_connect() {
         let connected = outlets()
             .iter()
             .flat_map(|o| inlets().into_iter().map(move |i| Route::connect(o, &i)))
             .filter(Result::is_ok)
             .count();
-        assert_eq!(connected, 5);
+        assert_eq!(connected, 6);
     }
 
     #[test]
@@ -279,6 +301,11 @@ mod tests {
         let receive = Route::ReceiveNewSpeaker {
             play_on: sink("headphones"),
         };
+        let monitor = Route::Monitor {
+            input: source("mic"),
+            play_on: sink("headphones"),
+        };
+        assert_eq!(monitor.direction(), Direction::WithinLocal);
         assert_eq!(send.direction(), Direction::ToRemote);
         assert_eq!(receive.direction(), Direction::ToLocal);
     }

@@ -2,7 +2,7 @@
 
 use crate::controller::{Connection, Inventory, Snapshot};
 use crate::domain::{SinkName, SourceName, VideoNode};
-use crate::pipeline::{Incompatible, Inlet, Outlet, Pipeline, Route};
+use crate::pipeline::{Direction, Incompatible, Inlet, Outlet, Pipeline, Route};
 
 /// Which column something is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -207,9 +207,20 @@ pub fn describe(route: &Route, snapshot: &Snapshot) -> String {
     )
 }
 
+/// Whether a wire does something on the other computer, and so needs
+/// permission.
+pub fn touches_other_computer(route: &Route) -> bool {
+    route.direction() != Direction::WithinLocal
+}
+
 /// What allowing a wire will do to the other computer, in plain words.
 pub fn consequence(route: &Route, snapshot: &Snapshot) -> String {
     match route {
+        Route::Monitor { input, play_on } => format!(
+            "Play “{}” on “{}” on this computer.",
+            input_label(&snapshot.local, input),
+            output_label(&snapshot.local, play_on)
+        ),
         Route::SendInput { input } => format!(
             "Create a microphone there that carries “{}” from this computer.",
             input_label(&snapshot.local, input)
@@ -305,6 +316,13 @@ mod tests {
         assert!(hint_here.contains(LOAD_LOOPBACK));
         // Nothing is known about the other computer until connected.
         assert_eq!(hint(Side::There, &Snapshot::default()), None);
+    }
+
+    #[test]
+    fn an_input_can_be_wired_to_an_output_on_this_computer() {
+        let speakers = End::To(Inlet::LocalOutput("hp".parse().unwrap()));
+        let route = join(&mic(), &speakers).unwrap();
+        assert!(!touches_other_computer(&route));
     }
 
     #[test]

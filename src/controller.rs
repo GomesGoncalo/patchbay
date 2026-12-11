@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use crate::devices::{AudioInput, AudioOutput};
 use crate::domain::SshHost;
-use crate::pipeline::{Pipeline, Route};
+use crate::pipeline::{Direction, Pipeline, Route};
 use crate::relay::Status;
 use crate::video::devices::VideoDevices;
 
@@ -55,6 +55,9 @@ pub trait Connector {
 
     fn connect(&mut self, host: &SshHost) -> Result<Self::Link, String>;
     fn local_inventory(&mut self) -> Inventory;
+    /// Runs the wires that stay on this computer.
+    fn apply_local(&mut self, pipeline: &Pipeline);
+    fn local_routes(&self) -> Vec<(Route, Status)>;
 }
 
 /// An established connection. Dropping it must clean everything up.
@@ -63,6 +66,10 @@ pub trait Link {
     fn remote_inventory(&mut self) -> Inventory;
     fn apply(&mut self, pipeline: &Pipeline);
     fn routes(&self) -> Vec<(Route, Status)>;
+}
+
+fn stays_here(route: &Route) -> bool {
+    route.direction() == Direction::WithinLocal
 }
 
 /// The controller's state, free of threads so it can be tested directly.
@@ -90,7 +97,7 @@ impl<C: Connector> Core<C> {
                 publish(&self.snapshot);
                 match self.connector.connect(&host) {
                     Ok(mut link) => {
-                        link.apply(&self.pipeline);
+                        link.apply(&self.pipeline.only(|r| !stays_here(r)));
                         self.link = Some(link);
                         self.snapshot.connection = Connection::Connected;
                         self.rescan();
@@ -98,11 +105,16 @@ impl<C: Connector> Core<C> {
                     Err(e) => self.snapshot.connection = Connection::Failed(e),
                 }
             }
-            Command::Disconnect | Command::Quit => self.disconnect(Connection::Disconnected),
+            Command::Disconnect => self.disconnect(Connection::Disconnected),
+            Command::Quit => {
+                self.connector.apply_local(&Pipeline::default());
+                self.disconnect(Connection::Disconnected);
+            }
             Command::SetPipeline(pipeline) => {
                 self.pipeline = pipeline;
+                self.connector.apply_local(&self.pipeline.only(stays_here));
                 if let Some(link) = &mut self.link {
-                    link.apply(&self.pipeline);
+                    link.apply(&self.pipeline.only(|r| !stays_here(r)));
                 }
             }
         }
@@ -114,16 +126,19 @@ impl<C: Connector> Core<C> {
         self.link = None;
         self.snapshot.connection = connection;
         self.snapshot.remote = Inventory::default();
-        self.snapshot.routes.clear();
+        self.snapshot.routes = self.connector.local_routes();
     }
 
     /// Notices a lost connection and refreshes route statuses.
     fn tick(&mut self) {
-        let Some(link) = &mut self.link else { return };
-        match link.check() {
-            Ok(()) => self.snapshot.routes = link.routes(),
-            Err(e) => self.disconnect(Connection::Failed(e)),
+        if let Some(Err(e)) = self.link.as_mut().map(Link::check) {
+            self.disconnect(Connection::Failed(e));
         }
+        let mut routes = self.connector.local_routes();
+        if let Some(link) = &self.link {
+            routes.extend(link.routes());
+        }
+        self.snapshot.routes = routes;
     }
 
     fn rescan(&mut self) {
@@ -217,6 +232,15 @@ mod tests {
     struct Fake {
         refuse: bool,
         alive: Rc<Cell<bool>>,
+        local: Pipeline,
+    }
+
+    fn running(pipeline: &Pipeline) -> Vec<(Route, Status)> {
+        pipeline
+            .routes()
+            .iter()
+            .map(|r| (r.clone(), Status::Running))
+            .collect()
     }
 
     struct FakeLink {
@@ -241,6 +265,14 @@ mod tests {
         fn local_inventory(&mut self) -> Inventory {
             Inventory::default()
         }
+
+        fn apply_local(&mut self, pipeline: &Pipeline) {
+            self.local = pipeline.clone();
+        }
+
+        fn local_routes(&self) -> Vec<(Route, Status)> {
+            running(&self.local)
+        }
     }
 
     impl Link for FakeLink {
@@ -257,11 +289,7 @@ mod tests {
         }
 
         fn routes(&self) -> Vec<(Route, Status)> {
-            self.applied
-                .routes()
-                .iter()
-                .map(|r| (r.clone(), Status::Running))
-                .collect()
+            running(&self.applied)
         }
     }
 
@@ -307,6 +335,23 @@ mod tests {
         assert!(core.snapshot.routes.is_empty());
         core.handle(connect(), &mut |_| {});
         assert_eq!(core.snapshot.routes.len(), 1);
+    }
+
+    #[test]
+    fn local_wires_run_without_a_connection_and_survive_losing_it() {
+        let mut pipeline = one_wire();
+        let monitor = Route::Monitor {
+            input: "mic".parse().unwrap(),
+            play_on: "hp".parse().unwrap(),
+        };
+        pipeline.add(monitor.clone()).unwrap();
+        let mut core = Core::new(Fake::default());
+        core.handle(Command::SetPipeline(pipeline), &mut |_| {});
+        assert_eq!(core.snapshot.routes, [(monitor.clone(), Status::Running)]);
+        core.handle(connect(), &mut |_| {});
+        assert_eq!(core.snapshot.routes.len(), 2);
+        core.handle(Command::Disconnect, &mut |_| {});
+        assert_eq!(core.snapshot.routes, [(monitor, Status::Running)]);
     }
 
     #[test]

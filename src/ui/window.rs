@@ -215,10 +215,7 @@ impl App {
 
         let askpass = std::env::current_exe().ok();
         let config_file = std::env::var_os("LANAUDIO_SSH_CONFIG").map(PathBuf::from);
-        let controller = Controller::spawn(move || SshConnector {
-            askpass,
-            config_file,
-        });
+        let controller = Controller::spawn(move || SshConnector::new(askpass, config_file));
         controller.send(Command::SetPipeline(config.pipeline.clone()));
 
         let app = App {
@@ -320,7 +317,7 @@ impl App {
                     .pipeline
                     .routes()
                     .iter()
-                    .filter_map(|r| Some((app.curve(&state, r, width)?.0.distance(x, y), r)))
+                    .filter_map(|r| Some((app.curve(&state, r, width)?.distance(x, y), r)))
                     .filter(|(distance, _)| *distance <= CLICK_TOLERANCE)
                     .min_by(|a, b| a.0.total_cmp(&b.0))
                     .map(|(_, r)| r.clone())
@@ -496,6 +493,7 @@ impl App {
         let lines: Vec<String> = pipeline
             .routes()
             .iter()
+            .filter(|r| model::touches_other_computer(r))
             .map(|r| format!("• {}", model::consequence(r, &state.snapshot)))
             .collect();
         (!lines.is_empty()).then(|| lines.join("\n"))
@@ -628,6 +626,7 @@ impl App {
             return;
         }
         let app = self.clone();
+        let route_added = route.clone();
         let add = move || {
             let added = app.state.borrow_mut().config.pipeline.add(route.clone());
             match added {
@@ -639,7 +638,7 @@ impl App {
             }
         };
         // While disconnected nothing happens yet; permission is asked on connect.
-        if connected {
+        if connected && model::touches_other_computer(&route_added) {
             self.ask_permission("Allow this on the other computer?", &consequence, add);
         } else {
             add();
@@ -765,7 +764,7 @@ impl App {
                 format!("{}  ({status})", model::describe(route, &state.snapshot))
             }
             (None, Connection::Failed(e)) => e.clone(),
-            (None, _) => "Drag from one computer to the other to add a wire, \
+            (None, _) => "Drag from a source to a destination to add a wire, \
                           or click both ends. Click a wire to inspect it."
                 .to_owned(),
         };
@@ -800,28 +799,31 @@ impl App {
         Some(f64::from(point.y()))
     }
 
-    /// The curve of a wire, and whether it flows towards the left.
-    fn curve(&self, state: &State, route: &Route, width: f64) -> Option<(Curve, bool)> {
+    /// The curve of a wire, from its source to its destination.
+    fn curve(&self, state: &State, route: &Route, width: f64) -> Option<Curve> {
         let from = End::From(route.outlet());
         let to = End::To(route.inlet());
-        let leftwards = from.side() == Side::There;
-        let (left, right) = if leftwards {
-            (&to, &from)
+        let (from_y, to_y) = (self.height_of(state, &from)?, self.height_of(state, &to)?);
+        let edge = |end: &End| match end.side() {
+            Side::Here => 0.0,
+            Side::There => width,
+        };
+        Some(if from.side() == to.side() {
+            // Both ends in one column: bulge out into the gap and come back.
+            let bulge = match from.side() {
+                Side::Here => width * 0.4,
+                Side::There => width * 0.6,
+            };
+            Curve::looped((edge(&from), from_y), (edge(&to), to_y), bulge)
         } else {
-            (&from, &to)
-        };
-        let curve = Curve {
-            width,
-            left_y: self.height_of(state, left)?,
-            right_y: self.height_of(state, right)?,
-        };
-        Some((curve, leftwards))
+            Curve::across((edge(&from), from_y), (edge(&to), to_y))
+        })
     }
 
     fn draw(&self, cr: &cairo::Context, width: f64) {
         let state = self.state.borrow();
         for route in state.config.pipeline.routes() {
-            let Some((curve, leftwards)) = self.curve(&state, route, width) else {
+            let Some(curve) = self.curve(&state, route, width) else {
                 continue;
             };
             let status = state.snapshot.routes.iter().find(|(r, _)| r == route);
@@ -837,7 +839,7 @@ impl App {
             trace(cr, curve);
             // Failing to paint a frame is harmless; the next one retries.
             let _ = cr.stroke();
-            arrow_head(cr, curve, leftwards);
+            arrow_head(cr, curve, End::To(route.inlet()).side());
         }
 
         if let (Some(picked), Some((x, y))) = (&state.picked, state.pointer)
@@ -859,24 +861,17 @@ impl App {
 }
 
 fn trace(cr: &cairo::Context, curve: Curve) {
-    let middle = curve.width / 2.0;
-    cr.move_to(0.0, curve.left_y);
-    cr.curve_to(
-        middle,
-        curve.left_y,
-        middle,
-        curve.right_y,
-        curve.width,
-        curve.right_y,
-    );
+    let [start, first, second, end] = curve.points;
+    cr.move_to(start.0, start.1);
+    cr.curve_to(first.0, first.1, second.0, second.1, end.0, end.1);
 }
 
-/// A triangle at the destination end.
-fn arrow_head(cr: &cairo::Context, curve: Curve, leftwards: bool) {
-    let (x, y, back) = if leftwards {
-        (0.0, curve.left_y, 12.0)
-    } else {
-        (curve.width, curve.right_y, -12.0)
+/// A triangle at the destination end, pointing into its column.
+fn arrow_head(cr: &cairo::Context, curve: Curve, destination: Side) {
+    let [.., (x, y)] = curve.points;
+    let back = match destination {
+        Side::Here => 12.0,
+        Side::There => -12.0,
     };
     cr.move_to(x, y);
     cr.line_to(x + back, y - 7.0);

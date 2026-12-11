@@ -77,6 +77,7 @@ impl StoredWire {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum StoredRoute {
+    Monitor { input: String, play_on: String },
     SendInput { input: String },
     ReceiveNewSpeaker { play_on: String },
     MirrorOutput { remote: String, play_on: String },
@@ -87,6 +88,10 @@ enum StoredRoute {
 impl From<&Route> for StoredRoute {
     fn from(route: &Route) -> Self {
         match route {
+            Route::Monitor { input, play_on } => Self::Monitor {
+                input: input.to_string(),
+                play_on: play_on.to_string(),
+            },
             Route::SendInput { input } => Self::SendInput {
                 input: input.to_string(),
             },
@@ -114,6 +119,10 @@ impl TryFrom<StoredRoute> for Route {
 
     fn try_from(stored: StoredRoute) -> Result<Self, Self::Error> {
         Ok(match stored {
+            StoredRoute::Monitor { input, play_on } => Self::Monitor {
+                input: input.parse()?,
+                play_on: play_on.parse()?,
+            },
             StoredRoute::SendInput { input } => Self::SendInput {
                 input: input.parse()?,
             },
@@ -201,6 +210,10 @@ mod tests {
     fn sample() -> Config {
         let mut pipeline = Pipeline::default();
         for route in [
+            Route::Monitor {
+                input: "mic".parse().unwrap(),
+                play_on: "hp".parse().unwrap(),
+            },
             Route::SendInput {
                 input: "mic".parse().unwrap(),
             },
