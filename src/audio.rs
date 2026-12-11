@@ -3,7 +3,7 @@
 
 use crate::domain::{SinkName, SourceName};
 use crate::engine::Running;
-use crate::pipeline::{Route, Settings};
+use crate::pipeline::{Route, Settings, Volume};
 use crate::pulse::{PulsePlayer, PulseRecorder};
 use crate::relay::{Relay, Status, Timing};
 use crate::server::{self, AudioServer, Label, SessionId, VirtualMic, VirtualSpeaker};
@@ -32,6 +32,11 @@ impl Running for AudioRoute {
 
     fn set_muted(&self, muted: bool) -> bool {
         self.relay.set_muted(muted);
+        true
+    }
+
+    fn set_volume(&self, volume: Volume) -> bool {
+        self.relay.set_volume(volume);
         true
     }
 }
@@ -159,6 +164,7 @@ impl Audio {
             }
         };
         relay.set_muted(settings.muted);
+        relay.set_volume(settings.volume);
         Ok(AudioRoute {
             relay,
             remote: self.remote.clone(),

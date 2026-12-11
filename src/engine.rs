@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use crate::audio::{Audio, AudioRoute};
-use crate::pipeline::{Pipeline, Route, Settings};
+use crate::pipeline::{Pipeline, Route, Settings, Volume};
 use crate::relay::Status;
 use crate::stats::Counters;
 
@@ -24,6 +24,11 @@ pub trait Running {
 
     /// Mutes or unmutes without restarting. False if that is not possible.
     fn set_muted(&self, _muted: bool) -> bool {
+        false
+    }
+
+    /// Changes the volume without restarting. False if that is not possible.
+    fn set_volume(&self, _volume: Volume) -> bool {
         false
     }
 }
@@ -83,8 +88,8 @@ impl<B: Backend> Engine<B> {
     }
 
     /// Stops routes that were removed and starts new ones. A route whose
-    /// settings changed is restarted, unless only muting changed and it can do
-    /// that while running. Others are left alone, even failed ones, which
+    /// settings changed is restarted, unless only muting or volume changed and
+    /// it can do that while running. Others are left alone, even failed ones, which
     /// [`Engine::retry_failed`] deals with.
     pub fn apply(&mut self, pipeline: &Pipeline) {
         self.active.retain_mut(|a| {
@@ -92,15 +97,18 @@ impl<B: Backend> Engine<B> {
                 return false;
             }
             let wanted = pipeline.settings(&a.route);
-            let only_muting = Settings {
+            let only_loudness = Settings {
                 muted: wanted.muted,
+                volume: wanted.volume,
                 ..a.settings
             } == wanted;
             let adjusted = a.settings == wanted
-                || (only_muting
-                    && a.running
-                        .as_ref()
-                        .is_ok_and(|running| running.set_muted(wanted.muted)));
+                || (only_loudness
+                    && a.running.as_ref().is_ok_and(|running| {
+                        (a.settings.muted == wanted.muted || running.set_muted(wanted.muted))
+                            && (a.settings.volume == wanted.volume
+                                || running.set_volume(wanted.volume))
+                    }));
             if adjusted {
                 a.settings = wanted;
             }
@@ -186,6 +194,13 @@ mod tests {
 
         fn set_muted(&self, muted: bool) -> bool {
             self.0.borrow_mut().push(format!("muted {muted}"));
+            true
+        }
+
+        fn set_volume(&self, volume: Volume) -> bool {
+            self.0
+                .borrow_mut()
+                .push(format!("volume {}", volume.percent()));
             true
         }
     }
@@ -308,6 +323,22 @@ mod tests {
         engine.apply(&pipeline(&[send("a")]));
         engine.retry_failed(Instant::now() + Duration::from_secs(3600));
         assert_eq!(*log.borrow(), ["start a"]);
+    }
+
+    #[test]
+    fn changing_the_volume_does_not_restart_a_route() {
+        let log = Log::default();
+        let mut engine = Engine::new(Fake(Rc::clone(&log)));
+        let mut wanted = pipeline(&[send("a")]);
+        engine.apply(&wanted);
+        let quieter = Settings {
+            volume: Volume::from_percent(40).unwrap(),
+            ..Settings::default()
+        };
+        wanted.set_settings(&send("a"), quieter);
+        engine.apply(&wanted);
+        engine.apply(&wanted);
+        assert_eq!(*log.borrow(), ["start a", "volume 40"]);
     }
 
     #[test]

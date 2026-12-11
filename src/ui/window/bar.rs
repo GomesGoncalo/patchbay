@@ -8,6 +8,8 @@ pub(super) struct Bar {
     pub(super) info: gtk::Label,
     pub(super) delay_box: gtk::Box,
     pub(super) delay: gtk::SpinButton,
+    pub(super) volume_box: gtk::Box,
+    pub(super) volume: gtk::Scale,
     pub(super) quality: gtk::DropDown,
     pub(super) mirror: gtk::CheckButton,
     pub(super) mute: gtk::CheckButton,
@@ -46,6 +48,25 @@ impl Bar {
         delay_box.append(&gtk::Label::new(Some("Delay (ms)")));
         delay_box.append(&delay);
         delay_box.set_visible(false);
+        let volume = gtk::Scale::with_range(
+            gtk::Orientation::Horizontal,
+            0.0,
+            f64::from(Volume::MAX_PERCENT),
+            5.0,
+        );
+        volume.set_width_request(160);
+        volume.set_draw_value(true);
+        volume.set_format_value_func(|_, percent| format!("{percent:.0}%"));
+        // Marks where the audio is left as it is.
+        volume.add_mark(
+            f64::from(Volume::default().percent()),
+            gtk::PositionType::Bottom,
+            None,
+        );
+        let volume_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        volume_box.append(&gtk::Label::new(Some("Volume")));
+        volume_box.append(&volume);
+        volume_box.set_visible(false);
         let quality = gtk::DropDown::from_strings(&[
             "480p · 1 Mbit/s",
             "720p · 4 Mbit/s",
@@ -56,6 +77,7 @@ impl Bar {
         let rates = Baud::ALL.map(|b| format!("{} baud", b.rate()));
         let baud = gtk::DropDown::from_strings(&rates.each_ref().map(String::as_str));
         baud.set_visible(false);
+        footer.append(&volume_box);
         footer.append(&delay_box);
         footer.append(&quality);
         let mirror = gtk::CheckButton::with_label("Mirror");
@@ -117,6 +139,8 @@ impl Bar {
             info,
             delay_box,
             delay,
+            volume_box,
+            volume,
             quality,
             mirror,
             mute,
@@ -401,6 +425,7 @@ impl App {
         let serial = kind == Some(Kind::Serial);
         let audio = kind == Some(Kind::Audio);
         self.widgets.bar.delay_box.set_visible(audio);
+        self.widgets.bar.volume_box.set_visible(audio);
         self.widgets.bar.quality.set_visible(video);
         self.widgets.bar.mirror.set_visible(video);
         self.widgets.bar.mute.set_visible(audio || video);
@@ -435,6 +460,10 @@ impl App {
             .bar
             .delay
             .set_value(f64::from(settings.delay.ms()));
+        self.widgets
+            .bar
+            .volume
+            .set_value(f64::from(settings.volume.percent()));
         if let Some(position) = Quality::ALL.iter().position(|q| *q == settings.quality) {
             self.widgets.bar.quality.set_selected(position as u32);
         }

@@ -10,7 +10,7 @@ use crate::clipboard::{self, ClipboardPipe};
 use crate::controller::{Connector, Inventory, Link, Scan};
 use crate::domain::SshHost;
 use crate::engine::{Backend, Engine, Running};
-use crate::pipeline::{Pipeline, Route, Settings};
+use crate::pipeline::{Pipeline, Route, Settings, Volume};
 use crate::relay::Status;
 use crate::serial::{self, Serial, SerialDevice, SerialPipe};
 use crate::server::{self, AudioServer, SessionId};
@@ -88,6 +88,13 @@ impl Running for Carrier {
         // Video has to be restarted, to swap the camera for a black picture.
         match self {
             Self::Audio(route) => route.set_muted(muted),
+            Self::Video(_) | Self::Serial(_) | Self::Clipboard(_) => false,
+        }
+    }
+
+    fn set_volume(&self, volume: Volume) -> bool {
+        match self {
+            Self::Audio(route) => route.set_volume(volume),
             Self::Video(_) | Self::Serial(_) | Self::Clipboard(_) => false,
         }
     }

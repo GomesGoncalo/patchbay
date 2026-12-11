@@ -23,7 +23,7 @@ use crate::controller::{Command, Connection, Controller, Inventory, Snapshot};
 use crate::domain::{SshHost, VideoSource};
 use crate::live::SshConnector;
 use crate::log;
-use crate::pipeline::{Delay, Kind, Outlet, Pipeline, Route, Settings};
+use crate::pipeline::{Delay, Kind, Outlet, Pipeline, Route, Settings, Volume};
 use crate::prefs::{DevicePrefs, Nickname};
 use crate::presets::Presets;
 use crate::preview::{Listening, Watching};
@@ -328,6 +328,13 @@ impl App {
             // The range of the widget keeps this within bounds.
             if let Ok(delay) = Delay::from_ms(spin.value_as_int().unsigned_abs()) {
                 app.change_settings(|settings| settings.delay = delay);
+            }
+        });
+        let app = self.clone();
+        self.widgets.bar.volume.connect_value_changed(move |scale| {
+            // The range of the widget keeps this within bounds.
+            if let Ok(volume) = Volume::from_percent(scale.value().round() as u8) {
+                app.change_settings(|settings| settings.volume = volume);
             }
         });
         let app = self.clone();

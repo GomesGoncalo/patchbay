@@ -33,6 +33,38 @@ impl Delay {
     }
 }
 
+/// How loud an audio wire is, as a percentage of what it receives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Volume(u8);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("volume can be at most {max}%", max = Volume::MAX_PERCENT)]
+pub struct VolumeTooHigh;
+
+impl Volume {
+    /// Above 100 boosts a quiet source, at the risk of distorting a loud one.
+    pub const MAX_PERCENT: u8 = 150;
+
+    pub fn from_percent(percent: u8) -> Result<Self, VolumeTooHigh> {
+        if percent <= Self::MAX_PERCENT {
+            Ok(Self(percent))
+        } else {
+            Err(VolumeTooHigh)
+        }
+    }
+
+    pub fn percent(self) -> u8 {
+        self.0
+    }
+}
+
+impl Default for Volume {
+    /// Unchanged.
+    fn default() -> Self {
+        Self(100)
+    }
+}
+
 /// Adjustments to one wire. Each kind of wire uses the fields that apply to it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Settings {
@@ -43,6 +75,7 @@ pub struct Settings {
     /// Audio is silenced and video blanked, while the wire and the devices it
     /// created stay in place.
     pub muted: bool,
+    pub volume: Volume,
     pub baud: Baud,
 }
 

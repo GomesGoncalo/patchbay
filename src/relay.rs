@@ -4,12 +4,13 @@
 //! network hiccup) makes old audio get dropped instead of queued.
 
 use std::num::NonZeroUsize;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
 use crate::buffer::{FRAME_BYTES, LatencyBuffer, SAMPLE_RATE, bytes_for_ms};
+use crate::pipeline::Volume;
 use crate::stats::Counters;
 
 const CHUNK_MS: u32 = 10;
@@ -66,6 +67,7 @@ struct Shared {
     changed: Condvar,
     /// Play silence instead of what was recorded.
     muted: AtomicBool,
+    volume_percent: AtomicU8,
 }
 
 impl Shared {
@@ -113,6 +115,7 @@ impl Relay {
             }),
             changed: Condvar::new(),
             muted: AtomicBool::new(false),
+            volume_percent: AtomicU8::new(Volume::default().percent()),
         });
 
         let recording = Arc::clone(&shared);
@@ -149,6 +152,13 @@ impl Relay {
     /// Takes effect at once, without interrupting the stream.
     pub fn set_muted(&self, muted: bool) {
         self.shared.muted.store(muted, Ordering::Relaxed);
+    }
+
+    /// Takes effect at once, without interrupting the stream.
+    pub fn set_volume(&self, volume: Volume) {
+        self.shared
+            .volume_percent
+            .store(volume.percent(), Ordering::Relaxed);
     }
 
     /// Does not wait for the threads: one may be blocked on a dead connection.
@@ -196,6 +206,10 @@ fn play(shared: &Shared, mut player: impl Player, delay: usize) -> Result<(), St
         };
         if shared.muted.load(Ordering::Relaxed) {
             chunk[..n].fill(0);
+        } else if let Ok(volume) =
+            Volume::from_percent(shared.volume_percent.load(Ordering::Relaxed))
+        {
+            apply_volume(&mut chunk[..n], volume);
         }
         player.write(&chunk[..n])?;
         let mut state = shared.lock();
@@ -203,6 +217,19 @@ fn play(shared: &Shared, mut player: impl Player, delay: usize) -> Result<(), St
         if state.status == Status::Starting {
             state.status = Status::Running;
         }
+    }
+}
+
+/// Scales signed 16 bit samples, clipping any that would not fit.
+fn apply_volume(audio: &mut [u8], volume: Volume) {
+    if volume == Volume::default() {
+        return;
+    }
+    let percent = i32::from(volume.percent());
+    for sample in audio.as_chunks_mut::<2>().0 {
+        let scaled = i32::from(i16::from_le_bytes(*sample)) * percent / 100;
+        let clipped = scaled.clamp(i16::MIN.into(), i16::MAX.into());
+        *sample = (clipped as i16).to_le_bytes();
     }
 }
 
@@ -275,6 +302,33 @@ mod tests {
         relay.set_muted(false);
         while next() == 0 {
             assert!(Instant::now() < deadline, "never came back");
+        }
+    }
+
+    #[test]
+    fn volume_scales_samples_and_clips_instead_of_wrapping() {
+        let scaled = |sample: i16, percent| {
+            let mut audio = sample.to_le_bytes();
+            apply_volume(&mut audio, Volume::from_percent(percent).unwrap());
+            i16::from_le_bytes(audio)
+        };
+        assert_eq!(scaled(1000, 100), 1000);
+        assert_eq!(scaled(1000, 50), 500);
+        assert_eq!(scaled(-1000, 150), -1500);
+        assert_eq!(scaled(1000, 0), 0);
+        assert_eq!(scaled(30_000, 150), i16::MAX);
+        assert_eq!(scaled(-30_000, 150), i16::MIN);
+    }
+
+    #[test]
+    fn the_volume_can_be_changed_while_running() {
+        let (tx, rx) = mpsc::channel();
+        let relay = Relay::start(Timing::default(), endless, move || Ok(Sender(tx)));
+        relay.set_volume(Volume::from_percent(0).unwrap());
+        let next = || rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while next() != 0 {
+            assert!(Instant::now() < deadline, "never went quiet");
         }
     }
 

@@ -140,7 +140,8 @@ If a camera or capture card also has sound, selecting its video wire offers
 **Also send its audio**. That adds an ordinary, separate wire, which you can
 delay or remove on its own.
 
-Wire settings: audio can be delayed (to line it up with video), video has three
+Wire settings: audio has a volume (up to 150%, to boost a quiet source) and can
+be delayed (to line it up with video), video has four
 quality levels, and serial ports have a baud rate.
 
 ## What is needed

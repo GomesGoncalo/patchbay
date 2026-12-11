@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::domain::{ParseError, SshHost};
-use crate::pipeline::{AddError, Delay, DelayTooLong, Pipeline, Route, Settings};
+use crate::pipeline::{
+    AddError, Delay, DelayTooLong, Pipeline, Route, Settings, Volume, VolumeTooHigh,
+};
 use crate::serial::{BadBaud, BadSerialPort, Baud};
 use crate::video::pipeline::Quality;
 
@@ -31,6 +33,8 @@ pub enum ConfigError {
     Wire(#[from] AddError),
     #[error("config file is not valid: {0}")]
     Delay(#[from] DelayTooLong),
+    #[error("config file is not valid: {0}")]
+    Volume(#[from] VolumeTooHigh),
     #[error("config file is not valid: unknown video quality {0:?}")]
     Quality(String),
     #[error("config file is not valid: {0}")]
@@ -61,6 +65,8 @@ struct StoredWire {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     muted: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    volume_percent: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     baud: Option<u32>,
 }
 
@@ -74,6 +80,7 @@ impl StoredWire {
                 .then(|| settings.quality.name().to_owned()),
             mirror: settings.mirror,
             muted: settings.muted,
+            volume_percent: (settings.volume != default.volume).then(|| settings.volume.percent()),
             baud: (settings.baud != default.baud).then(|| settings.baud.rate()),
         }
     }
@@ -90,6 +97,11 @@ impl StoredWire {
             quality,
             mirror: self.mirror,
             muted: self.muted,
+            volume: self
+                .volume_percent
+                .map(Volume::from_percent)
+                .transpose()?
+                .unwrap_or_default(),
             baud: self.baud.map(Baud::new).transpose()?.unwrap_or_default(),
         })
     }
@@ -325,6 +337,7 @@ mod tests {
                 quality: Quality::High,
                 mirror: true,
                 muted: true,
+                volume: Volume::from_percent(40).unwrap(),
                 baud: Baud::new(9600).unwrap(),
             },
         );
@@ -344,6 +357,10 @@ mod tests {
         assert!(matches!(
             Config::from_json(&wire(r#""quality":"ultra""#)),
             Err(ConfigError::Quality(_))
+        ));
+        assert!(matches!(
+            Config::from_json(&wire(r#""volume_percent":151"#)),
+            Err(ConfigError::Volume(_))
         ));
         assert!(matches!(
             Config::from_json(&wire(r#""baud":1234"#)),
