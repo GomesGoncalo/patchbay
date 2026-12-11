@@ -10,15 +10,18 @@ lose the network.
 ## Demos
 
 Short recordings of the window, made with made-up devices and a throwaway
-server standing in for the other computer:
+server standing in for the other computer. They show the window as it was when
+they were recorded, so they can differ from the current one.
 
-- [Overview](docs/media/overview.webm): connecting, then looking at each wire's
-  speed, buffer and uptime.
-- [Adaptive buffer](docs/media/adaptive-buffer.webm): an adaptive wire grows its
-  margin as the link stalls, then the same wire is switched to a fixed margin.
+Connecting, then looking at each wire's speed, buffer and uptime
+([full quality](docs/media/overview.webm)):
 
-They show the window as it was when they were recorded, so they can differ from
-the current one.
+![Connecting and inspecting wires](docs/media/overview.gif)
+
+An adaptive wire grows its margin as the link stalls, then the same wire is
+switched to a fixed margin ([full quality](docs/media/adaptive-buffer.webm)):
+
+![An adaptive buffer growing, then a fixed one](docs/media/adaptive-buffer.gif)
 
 ## Run
 
