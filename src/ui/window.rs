@@ -55,6 +55,8 @@ struct Widgets {
     here: gtk::Box,
     there: gtk::Box,
     there_heading: gtk::Label,
+    here_hint: gtk::Label,
+    there_hint: gtk::Label,
     canvas: gtk::DrawingArea,
     info: gtk::Label,
     remove: gtk::Button,
@@ -81,15 +83,24 @@ pub fn run() -> ExitCode {
     }
 }
 
-fn column(heading: &str) -> (gtk::Box, gtk::Box, gtk::Label) {
+/// A heading, the cards, and advice below them.
+fn column(heading: &str) -> (gtk::Box, gtk::Box, gtk::Label, gtk::Label) {
     let outer = gtk::Box::new(gtk::Orientation::Vertical, 8);
     outer.set_width_request(280);
     let label = gtk::Label::new(Some(heading));
     label.add_css_class("title-4");
     let cards = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    let hint = gtk::Label::new(None);
+    hint.set_wrap(true);
+    hint.set_max_width_chars(36);
+    hint.set_selectable(true);
+    hint.set_can_focus(false);
+    hint.add_css_class("dim-label");
+    hint.add_css_class("caption");
     outer.append(&label);
     outer.append(&cards);
-    (outer, cards, label)
+    outer.append(&hint);
+    (outer, cards, label, hint)
 }
 
 fn install_css() {
@@ -135,8 +146,8 @@ impl App {
         header.pack_end(&save);
         header.pack_end(&load);
 
-        let (here_column, here, _) = column("This computer");
-        let (there_column, there, there_heading) = column("Other computer");
+        let (here_column, here, _, here_hint) = column("This computer");
+        let (there_column, there, there_heading, there_hint) = column("Other computer");
         let canvas = gtk::DrawingArea::new();
         canvas.set_hexpand(true);
         canvas.set_vexpand(true);
@@ -214,6 +225,8 @@ impl App {
                 here,
                 there,
                 there_heading,
+                here_hint,
+                there_hint,
                 canvas,
                 info,
                 remove,
@@ -655,6 +668,14 @@ impl App {
             _ => "Other computer".to_owned(),
         };
         self.widgets.there_heading.set_label(&heading);
+        for (label, side) in [
+            (&self.widgets.here_hint, Side::Here),
+            (&self.widgets.there_hint, Side::There),
+        ] {
+            let hint = model::hint(side, &state.snapshot);
+            label.set_visible(hint.is_some());
+            label.set_label(hint.as_deref().unwrap_or_default());
+        }
 
         self.widgets.remove.set_visible(state.selected.is_some());
         let info = match (&state.selected, connection) {
@@ -703,7 +724,7 @@ impl App {
         Some(f64::from(point.y()))
     }
 
-    /// The curve of a wire, and whether the audio flows towards the left.
+    /// The curve of a wire, and whether it flows towards the left.
     fn curve(&self, state: &State, route: &Route, width: f64) -> Option<(Curve, bool)> {
         let from = End::From(route.outlet());
         let to = End::To(route.inlet());

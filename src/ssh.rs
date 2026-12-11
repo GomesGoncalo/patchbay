@@ -73,6 +73,19 @@ impl Ssh {
     }
 }
 
+/// Runs commands over an existing connection.
+#[derive(Debug, Clone)]
+pub struct RemoteShell(Ssh);
+
+impl RemoteShell {
+    /// A command that runs `remote_command` on the other computer.
+    pub fn command(&self, remote_command: &str) -> Command {
+        let mut command = self.0.command(&["-o", "BatchMode=yes"]);
+        command.arg(remote_command);
+        command
+    }
+}
+
 /// A live connection. Dropping it cleans up the other computer and logs out.
 pub struct Session {
     ssh: Ssh,
@@ -139,11 +152,8 @@ impl Session {
         AudioServer::Socket(self.socket.clone())
     }
 
-    /// A command that runs `remote_command` on the other computer.
-    pub fn command(&self, remote_command: &str) -> Command {
-        let mut command = self.ssh.command(&["-o", "BatchMode=yes"]);
-        command.arg(remote_command);
-        command
+    pub fn shell(&self) -> RemoteShell {
+        RemoteShell(self.ssh.clone())
     }
 
     /// Fails once the connection or the watchdog has gone away.
@@ -185,6 +195,7 @@ impl Session {
 
     fn probe(&self) -> Result<Capabilities, ConnectError> {
         let output = self
+            .shell()
             .command(&remote::bash_command(PROBE_SCRIPT, &[]))
             .output()?;
         Ok(remote::parse_probe(&String::from_utf8_lossy(
@@ -194,6 +205,7 @@ impl Session {
 
     fn start_watchdog(&mut self) -> Result<(), ConnectError> {
         let mut child = self
+            .shell()
             .command(&remote::watchdog_command(self.id, SILENCE_LIMIT))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

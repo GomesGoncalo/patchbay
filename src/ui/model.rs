@@ -1,7 +1,7 @@
 //! What the pipeline editor shows, worked out without any widgets.
 
-use crate::controller::{Inventory, Snapshot};
-use crate::domain::{SinkName, SourceName};
+use crate::controller::{Connection, Inventory, Snapshot};
+use crate::domain::{SinkName, SourceName, VideoNode};
 use crate::pipeline::{Incompatible, Inlet, Outlet, Pipeline, Route};
 
 /// Which column something is in.
@@ -71,15 +71,35 @@ fn output_label(inventory: &Inventory, name: &SinkName) -> String {
         .map_or_else(|| name.to_string(), |d| d.label.clone())
 }
 
+fn capture_label(inventory: &Inventory, node: VideoNode) -> String {
+    inventory
+        .video
+        .captures
+        .iter()
+        .find(|d| d.node == node)
+        .map_or_else(|| node.to_string(), |d| d.label.clone())
+}
+
+fn loopback_label(inventory: &Inventory, node: VideoNode) -> String {
+    inventory
+        .video
+        .loopbacks
+        .iter()
+        .find(|d| d.node == node)
+        .map_or_else(|| node.to_string(), |d| format!("{} ({node})", d.label))
+}
+
 pub fn title(end: &End, snapshot: &Snapshot) -> String {
     match end {
         End::From(Outlet::LocalInput(name)) => input_label(&snapshot.local, name),
         End::From(Outlet::RemoteNewSpeaker) => "New virtual speaker".into(),
         End::From(Outlet::RemoteOutput(name)) => output_label(&snapshot.remote, name),
-        End::From(Outlet::LocalCapture(node) | Outlet::RemoteCapture(node)) => node.to_string(),
+        End::From(Outlet::LocalCapture(node)) => capture_label(&snapshot.local, *node),
+        End::From(Outlet::RemoteCapture(node)) => capture_label(&snapshot.remote, *node),
         End::To(Inlet::RemoteNewMic) => "New virtual microphone".into(),
         End::To(Inlet::LocalOutput(name)) => output_label(&snapshot.local, name),
-        End::To(Inlet::LocalLoopback(node) | Inlet::RemoteLoopback(node)) => node.to_string(),
+        End::To(Inlet::LocalLoopback(node)) => loopback_label(&snapshot.local, *node),
+        End::To(Inlet::RemoteLoopback(node)) => loopback_label(&snapshot.remote, *node),
     }
 }
 
@@ -96,7 +116,23 @@ pub fn ports(side: Side, snapshot: &Snapshot, pipeline: &Pipeline) -> Vec<Port> 
                 let end = End::To(Inlet::LocalOutput(d.name.clone()));
                 port(end, &d.label, "output · play here")
             });
-            inputs.chain(outputs).collect()
+            let captures = snapshot.local.video.captures.iter().map(|d| {
+                let end = End::From(Outlet::LocalCapture(d.node));
+                port(end, &d.label, "video · send")
+            });
+            let loopbacks = snapshot.local.video.loopbacks.iter().map(|d| {
+                let end = End::To(Inlet::LocalLoopback(d.node));
+                port(
+                    end,
+                    loopback_label(&snapshot.local, d.node),
+                    "virtual camera · show here",
+                )
+            });
+            inputs
+                .chain(outputs)
+                .chain(captures)
+                .chain(loopbacks)
+                .collect()
         }
         Side::There => {
             let new = [
@@ -116,7 +152,22 @@ pub fn ports(side: Side, snapshot: &Snapshot, pipeline: &Pipeline) -> Vec<Port> 
                 let end = End::From(Outlet::RemoteOutput(d.name.clone()));
                 port(end, &d.label, "output · listen in")
             });
-            new.chain(outputs).collect()
+            let loopbacks = snapshot.remote.video.loopbacks.iter().map(|d| {
+                let end = End::To(Inlet::RemoteLoopback(d.node));
+                port(
+                    end,
+                    loopback_label(&snapshot.remote, d.node),
+                    "virtual camera · show there",
+                )
+            });
+            let captures = snapshot.remote.video.captures.iter().map(|d| {
+                let end = End::From(Outlet::RemoteCapture(d.node));
+                port(end, &d.label, "video · watch")
+            });
+            new.chain(outputs)
+                .chain(loopbacks)
+                .chain(captures)
+                .collect()
         }
     };
     let used = pipeline
@@ -129,6 +180,22 @@ pub fn ports(side: Side, snapshot: &Snapshot, pipeline: &Pipeline) -> Vec<Port> 
         }
     }
     ports
+}
+
+/// How to get a virtual camera on this computer. Loading it needs root, which
+/// is left to the user.
+pub const LOAD_LOOPBACK: &str = "sudo modprobe v4l2loopback exclusive_caps=1 card_label=lanaudio";
+
+/// Advice for a column that cannot receive video yet.
+pub fn hint(side: Side, snapshot: &Snapshot) -> Option<String> {
+    let (inventory, place) = match side {
+        Side::Here => (&snapshot.local, "here"),
+        Side::There if snapshot.connection == Connection::Connected => (&snapshot.remote, "there"),
+        Side::There => return None,
+    };
+    inventory.video.loopbacks.is_empty().then(|| {
+        format!("To receive video {place}, load a virtual camera {place}:\n{LOAD_LOOPBACK}")
+    })
 }
 
 /// One line saying where a wire goes.
@@ -156,12 +223,14 @@ pub fn consequence(route: &Route, snapshot: &Snapshot) -> String {
             output_label(&snapshot.remote, remote),
             output_label(&snapshot.local, play_on)
         ),
-        Route::SendVideo { capture, loopback } => {
-            format!("Show {capture} from this computer on the camera {loopback} there.")
-        }
-        Route::ReceiveVideo { capture, loopback } => {
-            format!("Record the camera {capture} there and show it on {loopback} here.")
-        }
+        Route::SendVideo { capture, loopback } => format!(
+            "Show “{}” from this computer on the virtual camera {loopback} there.",
+            capture_label(&snapshot.local, *capture)
+        ),
+        Route::ReceiveVideo { capture, loopback } => format!(
+            "Record “{}” there and show it on the virtual camera {loopback} here.",
+            capture_label(&snapshot.remote, *capture)
+        ),
     }
 }
 
@@ -181,7 +250,7 @@ mod tests {
                     name: "mic".parse().unwrap(),
                     label: "Shure".into(),
                 }],
-                outputs: vec![],
+                ..Inventory::default()
             },
             ..Snapshot::default()
         }
@@ -219,6 +288,23 @@ mod tests {
         let ports = ports(Side::Here, &snapshot(), &pipeline);
         assert_eq!(ports.len(), 2);
         assert_eq!(ports[1].detail, "not available");
+    }
+
+    #[test]
+    fn video_wires_join_a_capture_to_a_virtual_camera() {
+        let capture = End::From(Outlet::LocalCapture(VideoNode(0)));
+        let there = End::To(Inlet::RemoteLoopback(VideoNode(4)));
+        let here = End::To(Inlet::LocalLoopback(VideoNode(4)));
+        assert!(join(&capture, &there).is_ok());
+        assert!(join(&capture, &here).is_err());
+    }
+
+    #[test]
+    fn missing_virtual_camera_comes_with_the_command_to_load_one() {
+        let hint_here = hint(Side::Here, &Snapshot::default()).unwrap();
+        assert!(hint_here.contains(LOAD_LOOPBACK));
+        // Nothing is known about the other computer until connected.
+        assert_eq!(hint(Side::There, &Snapshot::default()), None);
     }
 
     #[test]

@@ -37,6 +37,10 @@ impl<B: Backend> Engine<B> {
         }
     }
 
+    pub fn backend(&self) -> &B {
+        &self.backend
+    }
+
     /// Stops routes that were removed and starts new ones. Routes present both
     /// before and after are left alone, including failed ones.
     pub fn apply(&mut self, pipeline: &Pipeline) {

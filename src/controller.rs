@@ -9,6 +9,7 @@ use crate::devices::{AudioInput, AudioOutput};
 use crate::domain::SshHost;
 use crate::pipeline::{Pipeline, Route};
 use crate::relay::Status;
+use crate::video::devices::VideoDevices;
 
 const TICK: Duration = Duration::from_millis(500);
 const RESCAN: Duration = Duration::from_secs(3);
@@ -18,6 +19,7 @@ const RESCAN: Duration = Duration::from_secs(3);
 pub struct Inventory {
     pub inputs: Vec<AudioInput>,
     pub outputs: Vec<AudioOutput>,
+    pub video: VideoDevices,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
