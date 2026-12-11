@@ -1,8 +1,8 @@
 //! Finding video devices, with a script that works the same on both computers.
 
 use crate::domain::{CapturePath, ScreenName, UsbDevice, VideoNode};
-use crate::screen::Desktop;
-use crate::udev;
+use crate::linux::screen::Desktop;
+use crate::linux::udev;
 
 /// Prints `node, index, kind, mjpeg, path, usb, name` per device, tab separated.
 /// Needs [`udev::FUNCTIONS`].

@@ -11,10 +11,10 @@ use crate::controller::{Connector, Inventory, Link, Scan};
 use crate::domain::SessionId;
 use crate::domain::SshHost;
 use crate::engine::{Backend, Engine, Running};
+use crate::linux::pactl::{self, AudioServer};
 use crate::pipeline::{Pipeline, Route, Settings, Volume};
 use crate::relay::Status;
 use crate::serial::{self, Serial, SerialDevice, SerialPipe};
-use crate::server::{self, AudioServer};
 use crate::ssh::{Login, Options, Session};
 use crate::stats::Counters;
 use crate::video::backend::{self, Video};
@@ -148,8 +148,8 @@ fn new_session_id() -> SessionId {
 /// A server that cannot be queried is shown as having no devices.
 fn inventory(server: &AudioServer, video: VideoDevices, serial: Vec<SerialDevice>) -> Inventory {
     Inventory {
-        inputs: server::list_inputs(server).unwrap_or_default(),
-        outputs: server::list_outputs(server).unwrap_or_default(),
+        inputs: pactl::list_inputs(server).unwrap_or_default(),
+        outputs: pactl::list_outputs(server).unwrap_or_default(),
         video,
         serial,
     }
@@ -172,7 +172,7 @@ impl Connector for SshConnector {
         })
         .map_err(|e| e.to_string())?;
         let remote = session.audio_server();
-        server::remove_stale(&remote).map_err(|e| e.to_string())?;
+        pactl::remove_stale(&remote).map_err(|e| e.to_string())?;
         let media = Media {
             taps: self.taps.clone(),
             audio: Audio::new(AudioServer::Local, remote, session.id()),

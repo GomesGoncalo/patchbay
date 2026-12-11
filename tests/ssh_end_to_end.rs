@@ -10,10 +10,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use patchbay::domain::SessionId;
+use patchbay::linux::pactl::{self, Label};
 use patchbay::serial::{
     Baud, SerialPipe, device_command_here, remote_virtual_port, virtual_port_command_here,
 };
-use patchbay::server::{self, Label};
 use patchbay::ssh::{Login, Options, Session};
 
 fn options() -> Options {
@@ -40,8 +40,8 @@ fn devices_created_over_ssh_vanish_on_disconnect() {
     let options = options();
     let mut session = Session::open(&options).unwrap();
     let remote = session.audio_server();
-    assert!(!server::list_outputs(&remote).unwrap().is_empty());
-    let _mic = server::create_mic(&remote, session.id(), 0, &Label::new("ssh test")).unwrap();
+    assert!(!pactl::list_outputs(&remote).unwrap().is_empty());
+    let _mic = pactl::create_mic(&remote, session.id(), 0, &Label::new("ssh test")).unwrap();
 
     // Longer than the watchdog's patience: heartbeats must be keeping it alive.
     thread::sleep(Duration::from_secs(13));

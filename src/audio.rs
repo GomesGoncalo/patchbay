@@ -4,10 +4,10 @@
 use crate::domain::SessionId;
 use crate::domain::{SinkName, SourceName};
 use crate::engine::Running;
+use crate::linux::pactl::{self, AudioServer, Label, VirtualMic, VirtualSpeaker};
 use crate::pipeline::{Route, Settings, Volume};
 use crate::pulse::{PulsePlayer, PulseRecorder};
 use crate::relay::{Relay, Stage, Status, Timing};
-use crate::server::{self, AudioServer, Label, VirtualMic, VirtualSpeaker};
 use crate::stats::Counters;
 
 enum Created {
@@ -144,16 +144,15 @@ impl Audio {
                 (ends, Created::Nothing)
             }
             Route::SendInput { input } => {
-                let label = server::list_inputs(&self.local)
+                let label = pactl::list_inputs(&self.local)
                     .map_err(|e| e.to_string())?
                     .into_iter()
                     .find(|device| device.name == *input)
                     .ok_or_else(|| format!("{input} is not plugged in"))?
                     .label;
                 let index = self.index();
-                let mic =
-                    server::create_mic(&self.remote, self.session, index, &Label::new(&label))
-                        .map_err(|e| e.to_string())?;
+                let mic = pactl::create_mic(&self.remote, self.session, index, &Label::new(&label))
+                    .map_err(|e| e.to_string())?;
                 let ends = Ends::new(
                     (&self.local, input.clone()),
                     (&self.remote, mic.feed.clone()),
@@ -161,7 +160,7 @@ impl Audio {
                 (ends, Created::Mic(mic))
             }
             Route::ReceiveNewSpeaker { play_on } => {
-                let label = server::list_outputs(&self.local)
+                let label = pactl::list_outputs(&self.local)
                     .map_err(|e| e.to_string())?
                     .into_iter()
                     .find(|device| device.name == *play_on)
@@ -169,7 +168,7 @@ impl Audio {
                     .label;
                 let index = self.index();
                 let speaker =
-                    server::create_speaker(&self.remote, self.session, index, &Label::new(&label))
+                    pactl::create_speaker(&self.remote, self.session, index, &Label::new(&label))
                         .map_err(|e| e.to_string())?;
                 let ends = Ends::new(
                     (&self.remote, speaker.monitor.clone()),
@@ -178,7 +177,7 @@ impl Audio {
                 (ends, Created::Speaker(speaker))
             }
             Route::MirrorOutput { remote, play_on } => {
-                let monitor = server::list_outputs(&self.remote)
+                let monitor = pactl::list_outputs(&self.remote)
                     .map_err(|e| e.to_string())?
                     .into_iter()
                     .find(|device| device.name == *remote)

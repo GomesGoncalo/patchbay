@@ -9,11 +9,11 @@ use patchbay::audio::Audio;
 use patchbay::buffer::bytes_for_ms;
 use patchbay::domain::SessionId;
 use patchbay::engine::Engine;
+use patchbay::linux::pactl::{self, AudioServer, Label, Pactl};
 use patchbay::pipeline::{Pipeline, Route};
 use patchbay::preview::Listening;
 use patchbay::pulse::{PulsePlayer, PulseRecorder};
 use patchbay::relay::{Player, Recorder, Relay, Status, Timing};
-use patchbay::server::{self, AudioServer, Label, Pactl};
 
 /// A square wave, loud enough to tell apart from silence.
 fn tone() -> Vec<u8> {
@@ -31,8 +31,8 @@ fn tone() -> Vec<u8> {
 fn tone_travels_from_a_virtual_speaker_to_a_virtual_mic() {
     let server = AudioServer::Local;
     let session = SessionId(std::process::id());
-    let speaker = server::create_speaker(&server, session, 0, &Label::new("test out")).unwrap();
-    let mic = server::create_mic(&server, session, 1, &Label::new("test in")).unwrap();
+    let speaker = pactl::create_speaker(&server, session, 0, &Label::new("test out")).unwrap();
+    let mic = pactl::create_mic(&server, session, 1, &Label::new("test in")).unwrap();
     let mic_name = format!("{}1_mic", session.tag()).parse().unwrap();
     let speaker_name = speaker
         .monitor
@@ -82,8 +82,8 @@ fn tone_travels_from_a_virtual_speaker_to_a_virtual_mic() {
 fn every_kind_of_audio_wire_runs_and_cleans_up() {
     let local = AudioServer::Local;
     let session = SessionId(std::process::id().wrapping_add(1));
-    let input = server::list_inputs(&local).unwrap().remove(0).name;
-    let output = server::list_outputs(&local).unwrap().remove(0).name;
+    let input = pactl::list_inputs(&local).unwrap().remove(0).name;
+    let output = pactl::list_outputs(&local).unwrap().remove(0).name;
     let mut pipeline = Pipeline::default();
     for route in [
         Route::SendInput { input },
@@ -107,7 +107,7 @@ fn every_kind_of_audio_wire_runs_and_cleans_up() {
     for (route, status) in statuses {
         assert_eq!(status, Status::Running, "{route:?}");
     }
-    assert_eq!(server::remove_stale(&local).unwrap(), 0, "left modules");
+    assert_eq!(pactl::remove_stale(&local).unwrap(), 0, "left modules");
 }
 
 #[test]
@@ -115,7 +115,7 @@ fn every_kind_of_audio_wire_runs_and_cleans_up() {
 fn the_level_meter_hears_a_tone() {
     let server = AudioServer::Local;
     let session = SessionId(std::process::id().wrapping_add(2));
-    let speaker = server::create_speaker(&server, session, 0, &Label::new("meter test")).unwrap();
+    let speaker = pactl::create_speaker(&server, session, 0, &Label::new("meter test")).unwrap();
     let sink = speaker
         .monitor
         .as_str()
@@ -157,7 +157,7 @@ fn fails_soon(mut step: impl FnMut() -> Result<(), String>) -> bool {
 fn a_stream_fails_when_its_device_goes_away() {
     let server = AudioServer::Local;
     let session = SessionId(std::process::id().wrapping_add(3));
-    let speaker = server::create_speaker(&server, session, 0, &Label::new("unplug test")).unwrap();
+    let speaker = pactl::create_speaker(&server, session, 0, &Label::new("unplug test")).unwrap();
     let sink = speaker
         .monitor
         .as_str()
@@ -229,7 +229,7 @@ fn a_virtual_mic_stays_while_its_input_is_unplugged() {
     let server = AudioServer::Local;
     let session = SessionId(std::process::id().wrapping_add(4));
     let upstream = SessionId(std::process::id().wrapping_add(5));
-    let speaker = server::create_speaker(&server, upstream, 0, &Label::new("source")).unwrap();
+    let speaker = pactl::create_speaker(&server, upstream, 0, &Label::new("source")).unwrap();
     let name = format!("replug_test_{}", std::process::id());
     let module = plug_in(&server, speaker.monitor.as_str(), &name);
     let mut pipeline = Pipeline::default();

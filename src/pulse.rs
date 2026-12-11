@@ -14,8 +14,8 @@ use libpulse_binding::stream::{self, FlagSet, PeekResult, SeekMode, Stream};
 
 use crate::buffer::{CHANNELS, SAMPLE_RATE, bytes_for_ms};
 use crate::domain::{SinkName, SourceName};
+use crate::linux::pactl::AudioServer;
 use crate::relay::{Player, Recorder};
-use crate::server::AudioServer;
 
 /// How much the server may hold for playback.
 const PLAYBACK_MS: u32 = 40;

@@ -7,7 +7,7 @@ use std::str::FromStr;
 use thiserror::Error;
 
 use crate::devices::OWN_PREFIX;
-use crate::udev;
+use crate::linux::udev;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ParseError {

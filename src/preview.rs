@@ -6,10 +6,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU16, Ordering};
 
 use crate::domain::{CapturePath, SourceName};
+use crate::linux::pactl::AudioServer;
 use crate::process::Process;
 use crate::pulse::PulseRecorder;
 use crate::relay::{Player, Relay, Status, Timing};
-use crate::server::AudioServer;
 
 /// The loudest sample in a stretch of signed 16 bit audio.
 fn peak(audio: &[u8]) -> u16 {

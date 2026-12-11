@@ -7,10 +7,10 @@ use super::devices::{self, VideoDevices};
 use super::pipeline::{self, Quality, VideoPipe};
 use crate::domain::SessionId;
 use crate::domain::{VideoSource, VideoTarget};
+use crate::linux::screen::{self, Script};
 use crate::pipeline::{Route, Settings};
 use crate::process::output_within;
 use crate::remote::bash_command;
-use crate::screen::{self, Script};
 use crate::ssh::RemoteShell;
 
 /// Longest a device listing may take before it is abandoned.

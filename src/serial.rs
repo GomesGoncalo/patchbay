@@ -12,6 +12,7 @@ use thiserror::Error;
 
 use crate::capture::{self, Tap};
 use crate::domain::SessionId;
+use crate::linux::udev;
 use crate::pipeline::Route;
 use crate::process::Process;
 use crate::process::output_within;
@@ -19,7 +20,6 @@ use crate::relay::Status;
 use crate::remote::{bash_command, quote};
 use crate::ssh::RemoteShell;
 use crate::stats::Counters;
-use crate::udev;
 
 /// Where to open a serial device: preferably a udev link, which keeps pointing
 /// at the same one, otherwise a node such as `/dev/ttyUSB0`.
