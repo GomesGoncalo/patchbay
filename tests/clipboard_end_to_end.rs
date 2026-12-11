@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 use patchbay::clipboard::{self, ClipboardPipe};
 use patchbay::domain::SessionId;
+use patchbay::platform::{Current, Host};
 use patchbay::relay::Status;
-use patchbay::video::backend::local_script;
 
 fn copy(display: &str, text: &str) {
     let mut wl_copy = Command::new("wl-copy")
@@ -59,7 +59,7 @@ fn text_copied_on_either_side_can_be_pasted_on_the_other() {
     copy(&b, "already on b");
 
     let side = |display: &str| {
-        let mut command = local_script(&clipboard::script(session));
+        let mut command = Current::script(&clipboard::script(session));
         command.env("WAYLAND_DISPLAY", display);
         command
     };
@@ -131,7 +131,7 @@ fn text_crosses_between_x11_clipboards() {
     let runtime = std::env::temp_dir().join(format!("patchbay-x11-clip-{}", session.0));
     std::fs::create_dir_all(&runtime).unwrap();
     let side = |display: &str| {
-        let mut command = local_script(&clipboard::script(session));
+        let mut command = Current::script(&clipboard::script(session));
         command
             .env("DISPLAY", display)
             .env("XDG_RUNTIME_DIR", &runtime)

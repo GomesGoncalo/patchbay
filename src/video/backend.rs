@@ -7,10 +7,11 @@ use super::devices::{self, VideoDevices};
 use super::pipeline::{self, Quality, VideoPipe};
 use crate::domain::SessionId;
 use crate::domain::{VideoSource, VideoTarget};
-use crate::linux::screen::{self, Script};
+use crate::linux::screen;
 use crate::pipeline::{Route, Settings};
+use crate::platform::{Current, Host};
 use crate::process::output_within;
-use crate::remote::bash_command;
+use crate::remote::{Script, bash_command};
 use crate::ssh::RemoteShell;
 
 /// Longest a device listing may take before it is abandoned.
@@ -23,15 +24,8 @@ pub struct Video {
     pub remote_has_ffmpeg: bool,
 }
 
-pub fn local_script(script: &Script) -> Command {
-    let mut bash = Command::new("bash");
-    bash.args(["-c", &script.body, "patchbay"])
-        .args(&script.args);
-    bash
-}
-
 /// Cameras and screens, found by two scripts run as one.
-fn list_script() -> Script {
+pub(crate) fn list_script() -> Script {
     let screens = screen::list();
     Script {
         // A subshell keeps the two from sharing variables.
@@ -41,14 +35,10 @@ fn list_script() -> Script {
 }
 
 /// A computer whose devices cannot be listed is shown as having none.
-fn list(mut command: Command) -> VideoDevices {
+pub(crate) fn list(mut command: Command) -> VideoDevices {
     output_within(&mut command, LIST_LIMIT)
         .map(|output| devices::parse(&String::from_utf8_lossy(&output.stdout)))
         .unwrap_or_default()
-}
-
-pub fn local_devices() -> VideoDevices {
-    list(local_script(&list_script()))
 }
 
 fn local_ffmpeg(args: Vec<String>) -> Command {
@@ -77,7 +67,7 @@ impl Video {
 
     fn script(&self, place: Place, script: &Script) -> Command {
         match place {
-            Place::Here => local_script(script),
+            Place::Here => Current::script(script),
             Place::There => self.script_there(script),
         }
     }
@@ -96,7 +86,7 @@ impl Video {
         quality: Quality,
     ) -> Result<Command, String> {
         let devices = match place {
-            Place::Here => local_devices(),
+            Place::Here => Current::video_devices(),
             Place::There => self.remote_devices(),
         };
         match source {

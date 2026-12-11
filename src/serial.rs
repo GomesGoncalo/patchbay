@@ -17,7 +17,7 @@ use crate::pipeline::Route;
 use crate::process::Process;
 use crate::process::output_within;
 use crate::relay::Status;
-use crate::remote::{bash_command, quote};
+use crate::remote::{Script, bash_command, quote};
 use crate::ssh::RemoteShell;
 use crate::stats::Counters;
 
@@ -115,8 +115,11 @@ for dev in /dev/ttyUSB* /dev/ttyACM* /dev/ttyAMA*; do
 done
 "#;
 
-fn list_script() -> String {
-    format!("{}{LIST_BODY}", udev::FUNCTIONS)
+pub(crate) fn list_script() -> Script {
+    Script {
+        body: format!("{}{LIST_BODY}", udev::FUNCTIONS),
+        args: Vec::new(),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -305,14 +308,10 @@ impl SerialPipe {
 const LIST_LIMIT: Duration = Duration::from_secs(8);
 
 /// A computer whose ports cannot be listed is shown as having none.
-fn list(mut command: Command) -> Vec<SerialDevice> {
+pub(crate) fn list(mut command: Command) -> Vec<SerialDevice> {
     output_within(&mut command, LIST_LIMIT)
         .map(|output| parse(&String::from_utf8_lossy(&output.stdout)))
         .unwrap_or_default()
-}
-
-pub fn local_devices() -> Vec<SerialDevice> {
-    list(local("bash", &["-c", &list_script()]))
 }
 
 /// Brings serial wires to life.
@@ -325,7 +324,8 @@ pub struct Serial {
 
 impl Serial {
     pub fn remote_devices(&self) -> Vec<SerialDevice> {
-        list(self.shell.command(&bash_command(&list_script(), &[])))
+        let script = list_script();
+        list(self.shell.command(&bash_command(&script.body, &[])))
     }
 
     /// Fails for other kinds of route, which this does not handle.

@@ -14,6 +14,7 @@ pub mod linux;
 pub mod live;
 pub mod log;
 pub mod pipeline;
+pub mod platform;
 pub mod prefs;
 pub mod presets;
 pub mod preview;

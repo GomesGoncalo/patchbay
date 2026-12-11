@@ -8,9 +8,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use patchbay::domain::SessionId;
-use patchbay::linux::screen::{self, Script};
+use patchbay::linux::screen;
+use patchbay::platform::{Current, Host};
 use patchbay::relay::Status;
-use patchbay::video::backend::local_devices;
+use patchbay::remote::Script;
 use patchbay::video::pipeline::{Quality, VideoPipe};
 
 fn bash(script: &Script) -> Command {
@@ -38,7 +39,7 @@ fn running() -> String {
 }
 
 fn recorder(quality: Quality) -> Command {
-    let screen = local_devices().screens.into_iter().next().unwrap();
+    let screen = Current::video_devices().screens.into_iter().next().unwrap();
     println!("recording {} ({:?})", screen.name, screen.desktop);
     bash(&screen::capture(
         screen.desktop,

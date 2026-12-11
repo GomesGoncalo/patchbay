@@ -7,6 +7,14 @@ use thiserror::Error;
 
 use crate::domain::SessionId;
 
+/// A shell script with the arguments to run it with, on this computer or the
+/// other.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Script {
+    pub body: String,
+    pub args: Vec<String>,
+}
+
 /// Reports what the other computer has, one `key=value` per line.
 pub const PROBE_SCRIPT: &str = r#"
 runtime="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"

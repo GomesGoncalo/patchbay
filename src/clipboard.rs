@@ -9,9 +9,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::domain::SessionId;
-use crate::linux::screen::{self, Script};
+use crate::linux::screen;
 use crate::process::Process;
 use crate::relay::Status;
+use crate::remote::Script;
 use crate::stats::Counters;
 
 /// Run by `wl-paste` each time the clipboard changes, with the new text on

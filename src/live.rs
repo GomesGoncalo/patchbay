@@ -13,11 +13,12 @@ use crate::domain::SshHost;
 use crate::engine::{Backend, Engine, Running};
 use crate::linux::pactl::{self, AudioServer};
 use crate::pipeline::{Pipeline, Route, Settings, Volume};
+use crate::platform::{Current, Host};
 use crate::relay::Status;
-use crate::serial::{self, Serial, SerialDevice, SerialPipe};
+use crate::serial::{Serial, SerialDevice, SerialPipe};
 use crate::ssh::{Login, Options, Session};
 use crate::stats::Counters;
-use crate::video::backend::{self, Video};
+use crate::video::backend::Video;
 use crate::video::devices::VideoDevices;
 use crate::video::pipeline::VideoPipe;
 
@@ -131,7 +132,7 @@ impl Backend for Media {
                 let there = self
                     .video
                     .script_there(&clipboard::script(self.video.session));
-                let here = backend::local_script(&clipboard::script(self.video.session));
+                let here = Current::script(&clipboard::script(self.video.session));
                 ClipboardPipe::start(here, there).map(Carrier::Clipboard)
             }
         }
@@ -213,8 +214,8 @@ impl Connector for SshConnector {
         Box::new(|| {
             inventory(
                 &AudioServer::Local,
-                backend::local_devices(),
-                serial::local_devices(),
+                Current::video_devices(),
+                Current::serial_devices(),
             )
         })
     }

@@ -8,11 +8,12 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
-use std::{env, fs, thread};
+use std::{fs, thread};
 
 use libadwaita::glib;
 
 use crate::pipeline::Route;
+use crate::platform::{Current, Host};
 
 /// How much of the past is kept for a screenshot: a few seconds of video, which
 /// is sure to include a whole frame to start decoding from.
@@ -166,11 +167,6 @@ pub fn log_clock() -> String {
     now("%H:%M:%S")
 }
 
-/// `~/Videos/patchbay`
-pub fn directory() -> Option<PathBuf> {
-    env::var_os("HOME").map(|home| Path::new(&home).join("Videos/patchbay"))
-}
-
 /// A path in `directory` named after the time that nothing uses yet.
 fn unused(directory: &Path, stem: &str, extension: &str) -> PathBuf {
     let mut path = directory.join(format!("{stem}.{extension}"));
@@ -183,7 +179,7 @@ fn unused(directory: &Path, stem: &str, extension: &str) -> PathBuf {
 }
 
 fn new_path(extension: &str) -> Result<PathBuf, String> {
-    let directory = directory().ok_or("there is no home directory to save in")?;
+    let directory = Current::captures_directory().ok_or("there is no home directory to save in")?;
     fs::create_dir_all(&directory).map_err(|e| format!("cannot save there: {e}"))?;
     Ok(unused(&directory, &now("%Y-%m-%d_%H-%M-%S"), extension))
 }
@@ -256,6 +252,7 @@ pub fn to_mp4(recording: PathBuf) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    use std::env;
     use std::time::{Duration, Instant};
 
     use super::*;

@@ -7,6 +7,7 @@
 
 use crate::domain::ScreenName;
 use crate::domain::SessionId;
+use crate::remote::Script;
 use crate::video::pipeline::{MIRROR_FILTER, Quality};
 
 const GNOME_LIST: &str = include_str!("gnome_list.py");
@@ -163,13 +164,6 @@ impl Desktop {
             Self::X11 => "x11",
         }
     }
-}
-
-/// A script with the arguments to run it with.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Script {
-    pub body: String,
-    pub args: Vec<String>,
 }
 
 /// A script that needs to reach the desktop.
