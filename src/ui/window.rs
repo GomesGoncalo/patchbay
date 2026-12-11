@@ -74,6 +74,7 @@ struct Widgets {
     delay_box: gtk::Box,
     delay: gtk::SpinButton,
     quality: gtk::DropDown,
+    mirror: gtk::CheckButton,
     baud: gtk::DropDown,
     add_audio: gtk::Button,
     level: gtk::LevelBar,
@@ -214,6 +215,10 @@ impl App {
         footer.append(&info);
         footer.append(&delay_box);
         footer.append(&quality);
+        let mirror = gtk::CheckButton::with_label("Mirror");
+        mirror.set_tooltip_text(Some("Flip the picture left to right"));
+        mirror.set_visible(false);
+        footer.append(&mirror);
         footer.append(&baud);
         let add_audio = gtk::Button::with_label("Also send its audio");
         add_audio.set_tooltip_text(Some("Add a separate wire for this device's sound"));
@@ -283,6 +288,7 @@ impl App {
                 delay_box,
                 delay,
                 quality,
+                mirror,
                 baud,
                 add_audio,
                 level,
@@ -335,6 +341,12 @@ impl App {
             if let Some(&quality) = Quality::ALL.get(list.selected() as usize) {
                 app.change_settings(|settings| settings.quality = quality);
             }
+        });
+
+        let app = self.clone();
+        self.widgets.mirror.connect_toggled(move |check| {
+            let mirror = check.is_active();
+            app.change_settings(|settings| settings.mirror = mirror);
         });
 
         let app = self.clone();
@@ -632,6 +644,7 @@ impl App {
         let audio = selected.is_some() && !video && !serial;
         self.widgets.delay_box.set_visible(audio);
         self.widgets.quality.set_visible(video);
+        self.widgets.mirror.set_visible(video);
         self.widgets.baud.set_visible(serial);
         let offer = selected.and_then(|route| {
             model::companion_audio(route, &state.snapshot, &state.config.pipeline)
@@ -643,6 +656,7 @@ impl App {
         if let Some(position) = Quality::ALL.iter().position(|q| *q == settings.quality) {
             self.widgets.quality.set_selected(position as u32);
         }
+        self.widgets.mirror.set_active(settings.mirror);
         if let Some(position) = Baud::ALL.iter().position(|b| *b == settings.baud) {
             self.widgets.baud.set_selected(position as u32);
         }

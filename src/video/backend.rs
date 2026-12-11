@@ -5,7 +5,7 @@ use std::process::Command;
 use super::devices::{self, VideoDevices};
 use super::pipeline::{self, Quality, VideoPipe};
 use crate::domain::{VideoSource, VideoTarget};
-use crate::pipeline::Route;
+use crate::pipeline::{Route, Settings};
 use crate::remote::bash_command;
 use crate::screen::{self, Script};
 use crate::server::SessionId;
@@ -113,20 +113,20 @@ impl Video {
         }
     }
 
-    fn decoder(&self, place: Place, target: VideoTarget) -> Command {
+    fn decoder(&self, place: Place, target: VideoTarget, mirror: bool) -> Command {
         match target {
             VideoTarget::Camera(node) => {
-                self.ffmpeg(place, pipeline::decode_args(node, self.session))
+                self.ffmpeg(place, pipeline::decode_args(node, mirror, self.session))
             }
             VideoTarget::Window => {
                 let title = "lanaudio: from the other computer";
-                self.script(place, &screen::window(title, self.session))
+                self.script(place, &screen::window(title, mirror, self.session))
             }
         }
     }
 
     /// Fails for audio routes, which this does not handle.
-    pub fn start(&self, route: &Route, quality: Quality) -> Result<VideoPipe, String> {
+    pub fn start(&self, route: &Route, settings: Settings) -> Result<VideoPipe, String> {
         if !self.remote_has_ffmpeg {
             return Err("the other computer has no ffmpeg, which video needs".into());
         }
@@ -135,8 +135,9 @@ impl Video {
             Route::ReceiveVideo { source, target } => (Place::There, source, Place::Here, *target),
             _ => return Err("not a video route".into()),
         };
-        let encoder = self.encoder(from, source, quality)?;
-        let pipe = VideoPipe::start(encoder, self.decoder(to, target))?;
+        let encoder = self.encoder(from, source, settings.quality)?;
+        let decoder = self.decoder(to, target, settings.mirror);
+        let pipe = VideoPipe::start(encoder, decoder)?;
         Ok(match target {
             VideoTarget::Window => pipe.into_window(),
             VideoTarget::Camera(_) => pipe,

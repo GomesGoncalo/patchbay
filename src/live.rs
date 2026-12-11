@@ -76,10 +76,9 @@ impl Backend for Media {
             | Route::SendInput { .. }
             | Route::ReceiveNewSpeaker { .. }
             | Route::MirrorOutput { .. } => self.audio.start(route, settings).map(Carrier::Audio),
-            Route::SendVideo { .. } | Route::ReceiveVideo { .. } => self
-                .video
-                .start(route, settings.quality)
-                .map(Carrier::Video),
+            Route::SendVideo { .. } | Route::ReceiveVideo { .. } => {
+                self.video.start(route, settings).map(Carrier::Video)
+            }
             Route::SendSerial { .. } | Route::ReceiveSerial { .. } => {
                 self.serial.start(route, settings.baud).map(Carrier::Serial)
             }

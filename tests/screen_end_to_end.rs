@@ -38,11 +38,7 @@ fn running() -> String {
 }
 
 fn recorder() -> Command {
-    let screen = local_devices()
-        .screens
-        .into_iter()
-        .next()
-        .expect("no screen was found");
+    let screen = local_devices().screens.into_iter().next().unwrap();
     println!("recording {} ({:?})", screen.name, screen.desktop);
     bash(&screen::capture(
         screen.desktop,
@@ -89,10 +85,8 @@ fn a_screen_can_be_recorded_and_nothing_stays_behind() {
 #[test]
 #[ignore = "opens a window"]
 fn closing_the_window_stops_the_wire_without_an_error() {
-    let window = bash(&screen::window("lanaudio test", session()));
-    let pipe = VideoPipe::start(recorder(), window)
-        .unwrap()
-        .into_window();
+    let window = bash(&screen::window("lanaudio test", true, session()));
+    let pipe = VideoPipe::start(recorder(), window).unwrap().into_window();
     wait_for(&pipe, &Status::Running);
     thread::sleep(Duration::from_secs(3));
     if let Ok(path) = std::env::var("LANAUDIO_TEST_SCREENSHOT") {

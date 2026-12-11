@@ -29,7 +29,7 @@ fn encoder(seconds: u32, pace: &[&str]) -> Command {
 
 /// The real decoder, with its virtual camera swapped for a list of frames.
 fn decoder(frames: &Path) -> Command {
-    let mut args = decode_args(VideoNode(0), SessionId(1));
+    let mut args = decode_args(VideoNode(0), false, SessionId(1));
     args.truncate(args.len() - 3);
     let mut command = Command::new("ffmpeg");
     command.args(args).args(["-f", "framemd5"]).arg(frames);
@@ -71,7 +71,7 @@ fn video_can_be_read_back_from_a_virtual_camera() {
     // `-re` runs the pattern at real speed so there is time to look at it.
     let source = encoder(15, &["-re"]);
     let mut sink = Command::new("ffmpeg");
-    sink.args(decode_args(node, SessionId(1)));
+    sink.args(decode_args(node, true, SessionId(1)));
     let pipe = VideoPipe::start(source, sink).unwrap();
     std::thread::sleep(Duration::from_secs(3));
     let status = pipe.status();

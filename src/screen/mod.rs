@@ -6,7 +6,7 @@
 
 use crate::domain::ScreenName;
 use crate::server::SessionId;
-use crate::video::pipeline::Quality;
+use crate::video::pipeline::{MIRROR_FILTER, Quality};
 
 const GNOME_LIST: &str = include_str!("gnome_list.py");
 const GNOME_CAPTURE: &str = include_str!("gnome_capture.py");
@@ -73,11 +73,12 @@ exec ffmpeg -hide_banner -loglevel error -probesize 4096 -analyzeduration 0 \
   -metadata "comment=$tag" -f mpegts - < <(record)
 "#;
 
-/// Shows video from standard input in a window. Arguments: title, session tag.
+/// Shows video from standard input in a window. Arguments: title, session tag,
+/// video filter.
 const WINDOW: &str = r#"
 export SDL_VIDEODRIVER=wayland
 exec -a "ffplay comment=$2" ffplay -hide_banner -loglevel error -autoexit \
-  -window_title "$1" -fflags nobuffer -flags low_delay -framedrop \
+  -window_title "$1" -vf "$3" -fflags nobuffer -flags low_delay -framedrop \
   -probesize 4096 -analyzeduration 0 -f mpegts -i -
 "#;
 
@@ -142,8 +143,13 @@ pub fn capture(
     script(CAPTURE, args)
 }
 
-pub fn window(title: &str, session: SessionId) -> Script {
-    script(WINDOW, vec![title.to_owned(), session.tag()])
+pub fn window(title: &str, mirror: bool, session: SessionId) -> Script {
+    // `null` is the filter that changes nothing.
+    let filter = if mirror { MIRROR_FILTER } else { "null" };
+    script(
+        WINDOW,
+        vec![title.to_owned(), session.tag(), filter.to_owned()],
+    )
 }
 
 #[cfg(test)]
@@ -170,7 +176,7 @@ mod tests {
             Quality::Low,
             SessionId(1),
         ));
-        syntax_is_valid(&window("title", SessionId(1)));
+        syntax_is_valid(&window("title", false, SessionId(1)));
     }
 
     #[test]

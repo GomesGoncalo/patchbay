@@ -184,8 +184,11 @@ pub fn encode_args(
     args
 }
 
+/// The `ffmpeg` filter that flips a picture left to right.
+pub const MIRROR_FILTER: &str = "hflip";
+
 /// `ffmpeg` arguments that decode standard input into a virtual camera.
-pub fn decode_args(node: VideoNode, session: SessionId) -> Vec<String> {
+pub fn decode_args(node: VideoNode, mirror: bool, session: SessionId) -> Vec<String> {
     let mut args = strings(&[
         "-hide_banner",
         "-loglevel",
@@ -206,6 +209,9 @@ pub fn decode_args(node: VideoNode, session: SessionId) -> Vec<String> {
         "-pix_fmt",
         "yuv420p",
     ]);
+    if mirror {
+        args.extend(strings(&["-vf", MIRROR_FILTER]));
+    }
     args.extend(marker(session));
     args.extend(["-f".into(), "v4l2".into(), node.to_string()]);
     args
@@ -316,9 +322,16 @@ mod tests {
 
     #[test]
     fn decoder_writes_into_the_loopback() {
-        let args = decode_args(VideoNode(9), SESSION).join(" ");
+        let args = decode_args(VideoNode(9), false, SESSION).join(" ");
         assert!(args.ends_with("-f v4l2 /dev/video9"));
         assert!(args.contains("comment=lanaudio_00000007_"));
+        assert!(!args.contains("hflip"));
+    }
+
+    #[test]
+    fn mirroring_flips_while_decoding() {
+        let args = decode_args(VideoNode(9), true, SESSION).join(" ");
+        assert!(args.contains("-vf hflip"));
     }
 
     #[test]

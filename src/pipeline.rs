@@ -38,6 +38,8 @@ impl Delay {
 pub struct Settings {
     pub delay: Delay,
     pub quality: Quality,
+    /// Flip video left to right, to cancel out a program that mirrors it.
+    pub mirror: bool,
     pub baud: Baud,
 }
 

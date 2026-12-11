@@ -57,6 +57,13 @@ for an input, and **Preview** opens a window for a camera on this computer (this
 needs `ffplay`). Nothing is opened until you ask, and the preview closes when you
 click a card again.
 
+## Mirrored video
+
+Select a video wire and tick **Mirror** to flip it left to right, for programs
+that show it the other way round. Note that many meeting programs only mirror
+your own preview: others already see it the right way, and would see it flipped
+with this on.
+
 ## Screen sharing
 
 Each computer's screens appear as video sources. Wire one to **New window** on
