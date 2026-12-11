@@ -9,13 +9,19 @@ use std::thread;
 /// The last thing a process said on standard error.
 type LastLine = Arc<Mutex<String>>;
 
-fn follow(stderr: Option<impl Read + Send + 'static>) -> LastLine {
+/// Remembers the last line that `consume` does not claim for itself.
+fn follow(
+    stderr: Option<impl Read + Send + 'static>,
+    mut consume: impl FnMut(&str) -> bool + Send + 'static,
+) -> LastLine {
     let last = LastLine::default();
     if let Some(stderr) = stderr {
         let last = Arc::clone(&last);
         thread::spawn(move || {
             for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                *last.lock().unwrap_or_else(PoisonError::into_inner) = line;
+                if !consume(&line) {
+                    *last.lock().unwrap_or_else(PoisonError::into_inner) = line;
+                }
             }
         });
     }
@@ -30,13 +36,22 @@ pub struct Process {
 
 impl Process {
     pub fn spawn(command: &mut Command) -> Result<Self, String> {
+        Self::spawn_watching(command, |_| false)
+    }
+
+    /// Like [`Process::spawn`], showing each line of standard error to
+    /// `consume`. Lines it returns true for are not treated as error messages.
+    pub fn spawn_watching(
+        command: &mut Command,
+        consume: impl FnMut(&str) -> bool + Send + 'static,
+    ) -> Result<Self, String> {
         let program = command.get_program().to_string_lossy().into_owned();
         let mut child = command
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("cannot start {program}: {e}"))?;
         Ok(Self {
-            said: follow(child.stderr.take()),
+            said: follow(child.stderr.take(), consume),
             child: RefCell::new(child),
         })
     }
@@ -97,6 +112,15 @@ mod tests {
         let process = Process::spawn(&mut command).unwrap();
         thread::sleep(Duration::from_millis(200));
         assert_eq!(wait(&process), "last");
+    }
+
+    #[test]
+    fn consumed_lines_are_not_error_messages() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "echo broken >&2; echo tick >&2; exit 1"]);
+        let process = Process::spawn_watching(&mut command, |line| line == "tick").unwrap();
+        thread::sleep(Duration::from_millis(200));
+        assert_eq!(wait(&process), "broken");
     }
 
     #[test]

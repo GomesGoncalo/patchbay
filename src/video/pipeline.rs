@@ -3,6 +3,8 @@
 //! there over SSH.
 
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use crate::domain::VideoNode;
 use crate::process::Process;
@@ -56,6 +58,73 @@ impl Quality {
     }
 }
 
+/// Makes `ffmpeg` report how far it has got on standard error.
+pub const PROGRESS_ARGS: [&str; 3] = ["-nostats", "-progress", "pipe:2"];
+
+/// How long a capture device may go without producing a frame.
+const SILENCE_LIMIT: Duration = Duration::from_secs(10);
+
+/// Frames encoded so far, and when that number last went up.
+#[derive(Debug, Clone, Copy)]
+struct Frames {
+    count: u64,
+    advanced: Instant,
+}
+
+impl Frames {
+    fn none() -> Self {
+        Self {
+            count: 0,
+            advanced: Instant::now(),
+        }
+    }
+
+    /// Takes in a line of standard error. True if it was a progress report.
+    fn read(&mut self, line: &str) -> bool {
+        const KEYS: [&str; 11] = [
+            "frame",
+            "fps",
+            "bitrate",
+            "total_size",
+            "out_time_us",
+            "out_time_ms",
+            "out_time",
+            "dup_frames",
+            "drop_frames",
+            "speed",
+            "progress",
+        ];
+        let Some((key, value)) = line.split_once('=') else {
+            return false;
+        };
+        if key == "frame"
+            && let Ok(count) = value.trim().parse()
+            && count > self.count
+        {
+            *self = Self {
+                count,
+                advanced: Instant::now(),
+            };
+        }
+        KEYS.contains(&key) || key.starts_with("stream_")
+    }
+
+    /// Whether video is flowing, as of `now`.
+    fn status(self, now: Instant) -> Status {
+        let quiet = now.saturating_duration_since(self.advanced) >= SILENCE_LIMIT;
+        match (self.count, quiet) {
+            (0, false) => Status::Starting,
+            (0, true) => Status::Failed(
+                "no video from the capture device; check its input, \
+                 or remove the wire and add it again"
+                    .into(),
+            ),
+            (_, false) => Status::Running,
+            (_, true) => Status::Failed("video stopped arriving from the capture device".into()),
+        }
+    }
+}
+
 /// Marks a process as ours, so the cleanup watchdog can find it.
 fn marker(session: SessionId) -> [String; 2] {
     ["-metadata".into(), format!("comment={}", session.tag())]
@@ -74,6 +143,7 @@ pub fn encode_args(
 ) -> Vec<String> {
     let f = quality.format();
     let mut args = strings(&["-hide_banner", "-loglevel", "error", "-nostdin"]);
+    args.extend(strings(&PROGRESS_ARGS));
     args.extend(strings(&["-f", "v4l2"]));
     if mjpeg {
         args.extend(strings(&["-input_format", "mjpeg"]));
@@ -151,34 +221,51 @@ pub fn remote_ffmpeg(args: &[String]) -> String {
 pub struct VideoPipe {
     encoder: Process,
     decoder: Process,
+    frames: Arc<Mutex<Frames>>,
 }
 
 impl VideoPipe {
     pub fn start(mut encoder: Command, mut decoder: Command) -> Result<Self, String> {
-        let encoder = Process::spawn(encoder.stdin(Stdio::null()).stdout(Stdio::piped()))?;
+        let frames = Arc::new(Mutex::new(Frames::none()));
+        let progress = Arc::clone(&frames);
+        let encoder = Process::spawn_watching(
+            encoder.stdin(Stdio::null()).stdout(Stdio::piped()),
+            move |line| {
+                progress
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .read(line)
+            },
+        )?;
         let encoded = encoder
             .take_stdout()
             .ok_or("cannot read from the video encoder")?;
         let decoder = Process::spawn(decoder.stdin(Stdio::from(encoded)).stdout(Stdio::null()))?;
-        Ok(Self { encoder, decoder })
+        Ok(Self {
+            encoder,
+            decoder,
+            frames,
+        })
     }
 
     pub fn status(&self) -> Status {
+        let frames = *self.frames.lock().unwrap_or_else(PoisonError::into_inner);
         explain(self.encoder.failure(), self.decoder.failure())
+            .unwrap_or_else(|| frames.status(Instant::now()))
     }
 }
 
 /// When one side stops, the other soon fails too; name the likely cause.
-fn explain(encoder: Option<String>, decoder: Option<String>) -> Status {
-    match (encoder, decoder) {
-        (None, None) => Status::Running,
+/// `None` while both are still running.
+fn explain(encoder: Option<String>, decoder: Option<String>) -> Option<Status> {
+    let why = match (encoder, decoder) {
+        (None, None) => return None,
         // A broken pipe means the decoder went away first.
-        (Some(e), Some(d)) if e.contains("Broken pipe") => {
-            Status::Failed(format!("virtual camera: {d}"))
-        }
-        (Some(e), _) => Status::Failed(format!("capture: {e}")),
-        (None, Some(d)) => Status::Failed(format!("virtual camera: {d}")),
-    }
+        (Some(e), Some(d)) if e.contains("Broken pipe") => format!("virtual camera: {d}"),
+        (Some(e), _) => format!("capture: {e}"),
+        (None, Some(d)) => format!("virtual camera: {d}"),
+    };
+    Some(Status::Failed(why))
 }
 
 #[cfg(test)]
@@ -220,15 +307,55 @@ mod tests {
     #[test]
     fn blames_the_side_that_failed_first() {
         let some = |s: &str| Some(s.to_owned());
-        assert_eq!(explain(None, None), Status::Running);
+        assert_eq!(explain(None, None), None);
         assert_eq!(
             explain(some("Device busy"), some("Invalid data")),
-            Status::Failed("capture: Device busy".into())
+            Some(Status::Failed("capture: Device busy".into()))
         );
         assert_eq!(
             explain(some("Broken pipe"), some("Not a loopback")),
-            Status::Failed("virtual camera: Not a loopback".into())
+            Some(Status::Failed("virtual camera: Not a loopback".into()))
         );
+    }
+
+    #[test]
+    fn a_wire_is_only_running_once_frames_arrive() {
+        let mut frames = Frames::none();
+        let start = frames.advanced;
+        assert_eq!(frames.status(start), Status::Starting);
+        assert!(frames.read("frame=0"));
+        assert_eq!(frames.status(start), Status::Starting);
+        assert!(matches!(
+            frames.status(start + SILENCE_LIMIT),
+            Status::Failed(why) if why.starts_with("no video")
+        ));
+        assert!(frames.read("frame=12"));
+        assert_eq!(frames.status(frames.advanced), Status::Running);
+    }
+
+    #[test]
+    fn frames_that_stop_arriving_are_noticed() {
+        let mut frames = Frames::none();
+        frames.read("frame=5");
+        let last = frames.advanced;
+        // Repeating the same count is not progress.
+        frames.read("frame=5");
+        assert_eq!(frames.advanced, last);
+        assert!(matches!(
+            frames.status(last + SILENCE_LIMIT),
+            Status::Failed(why) if why.starts_with("video stopped")
+        ));
+    }
+
+    #[test]
+    fn progress_reports_are_told_apart_from_errors() {
+        let mut frames = Frames::none();
+        for line in ["fps=30.0", "stream_0_0_q=23.0", "progress=continue"] {
+            assert!(frames.read(line), "{line}");
+        }
+        for line in ["Device or resource busy", "option x=1 not found"] {
+            assert!(!frames.read(line), "{line}");
+        }
     }
 
     #[test]

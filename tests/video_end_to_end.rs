@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use lanaudio::domain::VideoNode;
 use lanaudio::relay::Status;
 use lanaudio::server::SessionId;
-use lanaudio::video::pipeline::{Quality, VideoPipe, decode_args, encode_args};
+use lanaudio::video::pipeline::{PROGRESS_ARGS, Quality, VideoPipe, decode_args, encode_args};
 
 /// The real encoder's settings applied to `seconds` of a test pattern.
 fn encoder(seconds: u32, pace: &[&str]) -> Command {
@@ -19,6 +19,7 @@ fn encoder(seconds: u32, pace: &[&str]) -> Command {
     let output_options = args.iter().position(|a| a == "-an").unwrap();
     let mut command = Command::new("ffmpeg");
     command.args(["-hide_banner", "-loglevel", "error"]);
+    command.args(PROGRESS_ARGS);
     command.args(pace).args(["-f", "lavfi", "-i"]);
     command.arg(format!("testsrc=size=640x480:rate=30:duration={seconds}"));
     command.args(&args[output_options..]);
