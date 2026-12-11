@@ -4,6 +4,7 @@ pub mod buffer;
 pub mod config;
 pub mod devices;
 pub mod domain;
+pub mod engine;
 pub mod pipeline;
 pub mod pulse;
 pub mod relay;
