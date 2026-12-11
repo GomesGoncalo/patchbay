@@ -11,8 +11,9 @@ use std::time::{Duration, Instant};
 
 use patchbay::domain::SessionId;
 use patchbay::linux::pactl::{self, Label};
+use patchbay::linux::serial;
 use patchbay::platform::{Current, SerialHost};
-use patchbay::serial::{Baud, SerialPipe, remote_virtual_port};
+use patchbay::serial::{Baud, SerialPipe};
 use patchbay::ssh::{Login, Options, Session};
 
 fn options() -> Options {
@@ -69,7 +70,10 @@ fn serial_scripts_work_over_ssh() {
 
     let mut fake_hardware = session
         .shell()
-        .command(&remote_virtual_port(there.to_str().unwrap(), session.id()))
+        .command(&serial::remote_virtual_port(
+            there.to_str().unwrap(),
+            session.id(),
+        ))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()

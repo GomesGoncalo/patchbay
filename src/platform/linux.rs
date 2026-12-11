@@ -9,10 +9,11 @@ use crate::clipboard;
 use crate::devices::{AudioInput, AudioOutput};
 use crate::domain::{CapturePath, SessionId, SinkName, SourceName, VideoSource, VideoTarget};
 use crate::linux::pactl::{self, AudioServer};
+use crate::linux::serial;
 use crate::linux::video::{self, Invocation};
 use crate::pulse::{PulsePlayer, PulseRecorder};
 use crate::remote::Script;
-use crate::serial::{self, Baud, SerialDevice};
+use crate::serial::{Baud, SerialDevice};
 use crate::video::backend;
 use crate::video::devices::VideoDevices;
 use crate::video::pipeline::Quality;
@@ -79,7 +80,7 @@ impl VideoHost for Linux {
 
 impl SerialHost for Linux {
     fn serial_devices() -> Vec<SerialDevice> {
-        serial::list(Self::script(&serial::list_script()))
+        crate::serial::list(Self::script(&serial::list_script()))
     }
 
     fn serial_device(port: &str, baud: Baud, session: SessionId) -> Command {

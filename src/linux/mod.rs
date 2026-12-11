@@ -8,5 +8,6 @@
 
 pub mod pactl;
 pub mod screen;
+pub mod serial;
 pub mod udev;
 pub mod video;
