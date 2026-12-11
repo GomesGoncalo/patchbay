@@ -64,6 +64,58 @@ impl App {
         }
     }
 
+    /// Rebuilds the cards if they have changed.
+    pub(super) fn show_cards(&self) {
+        let columns = {
+            let state = self.state.borrow();
+            [(Side::Here, 0), (Side::There, 1)].map(|(side, i)| {
+                model::column(
+                    side,
+                    &state.snapshot,
+                    &state.config.pipeline,
+                    &state.prefs,
+                    state.show_hidden[i],
+                )
+            })
+        };
+        for (i, column) in columns.iter().enumerate() {
+            let button = &self.widgets.unhide[i];
+            button.set_visible(column.hidden > 0);
+            button.set_label(&if self.state.borrow().show_hidden[i] {
+                "Stop showing hidden".to_owned()
+            } else {
+                format!("Show {} hidden", column.hidden)
+            });
+        }
+        // Rebuilding cards would cancel a drag, so only do it when they change.
+        if self.state.borrow().shown == columns {
+            return;
+        }
+        self.state.borrow_mut().cards.clear();
+        for (container, column) in [&self.widgets.here, &self.widgets.there]
+            .into_iter()
+            .zip(&columns)
+        {
+            while let Some(child) = container.first_child() {
+                container.remove(&child);
+            }
+            for (kind, ports) in &column.sections {
+                let heading = gtk::Label::new(Some(model::heading(*kind)));
+                heading.set_xalign(0.0);
+                heading.set_margin_top(6);
+                heading.add_css_class("heading");
+                heading.add_css_class("dim-label");
+                container.append(&heading);
+                for port in ports {
+                    let card = self.card(port);
+                    container.append(&card);
+                    self.state.borrow_mut().cards.insert(port.end.clone(), card);
+                }
+            }
+        }
+        self.state.borrow_mut().shown = columns;
+    }
+
     pub(super) fn card(&self, port: &Port) -> gtk::Button {
         let title = gtk::Label::new(Some(&port.title));
         title.set_wrap(true);

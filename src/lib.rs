@@ -13,6 +13,7 @@ pub mod engine;
 pub mod live;
 pub mod log;
 pub mod pipeline;
+pub mod prefs;
 pub mod presets;
 pub mod preview;
 pub mod process;

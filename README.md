@@ -75,6 +75,14 @@ and starts your wires as soon as it opens. Because that happens without the
 usual question, it asks once when you turn it on. If logging in needs a
 password, you are still prompted for it.
 
+## Tidying the device list
+
+Click a device, then **Rename…** to call it something you'll recognise, such as
+"STB" instead of "HDMI to U3 capture Analog Stereo", or **Hide** to take away one
+you never use. **Show hidden** at the bottom of a column brings them back into
+view so you can unhide them. A device with a wire is always shown. Names and
+hidden devices are kept in `~/.config/lanaudio/devices.json`.
+
 ## When something goes wrong
 
 lanaudio keeps a log in `~/.local/state/lanaudio/lanaudio.log`: connections,

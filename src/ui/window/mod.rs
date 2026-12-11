@@ -14,7 +14,7 @@ use libadwaita::{self as adw, gtk};
 
 use gtk::{cairo, gdk, gio, glib};
 
-use super::model::{self, End, Port, Side};
+use super::model::{self, Column, End, Port, Side};
 use super::presets_menu;
 use super::wire::Curve;
 use crate::capture::{self, Tap, Taps};
@@ -24,6 +24,7 @@ use crate::domain::{SshHost, VideoSource};
 use crate::live::SshConnector;
 use crate::log;
 use crate::pipeline::{Delay, Kind, Outlet, Pipeline, Route, Settings};
+use crate::prefs::{DevicePrefs, Nickname};
 use crate::presets::Presets;
 use crate::preview::{Listening, Watching};
 use crate::relay::Status;
@@ -33,6 +34,7 @@ use crate::video::pipeline::Quality;
 
 mod bar;
 mod board;
+mod devices;
 mod setup;
 
 use bar::Bar;
@@ -56,8 +58,15 @@ struct State {
     /// Where the pointer is while dragging, in canvas coordinates.
     pointer: Option<(f64, f64)>,
     cards: HashMap<End, gtk::Button>,
-    shown: (Vec<Port>, Vec<Port>),
+    shown: [Column; 2],
     controller: Option<Controller>,
+    prefs: DevicePrefs,
+    /// `None` when there is nowhere to keep them, or the file there is broken.
+    prefs_path: Option<PathBuf>,
+    /// The snapshot with the devices' own names, to rename from.
+    unnamed: Snapshot,
+    /// Whether each column is showing what has been hidden.
+    show_hidden: [bool; 2],
     /// At most one device is being looked at.
     preview: Option<Preview>,
     /// Set until the connection asked for on startup has been made.
@@ -85,6 +94,8 @@ struct Widgets {
     there_heading: gtk::Label,
     here_hint: gtk::Label,
     there_hint: gtk::Label,
+    /// Shows or hides the hidden cards of each column.
+    unhide: [gtk::Button; 2],
     canvas: gtk::DrawingArea,
     bar: Bar,
 }
@@ -112,7 +123,7 @@ pub fn run() -> ExitCode {
 }
 
 /// A heading, the cards, and advice below them.
-fn column(heading: &str) -> (gtk::Box, gtk::Box, gtk::Label, gtk::Label) {
+fn column(heading: &str) -> (gtk::Box, gtk::Box, gtk::Label, gtk::Label, gtk::Button) {
     let outer = gtk::Box::new(gtk::Orientation::Vertical, 8);
     outer.set_width_request(280);
     let label = gtk::Label::new(Some(heading));
@@ -126,9 +137,14 @@ fn column(heading: &str) -> (gtk::Box, gtk::Box, gtk::Label, gtk::Label) {
     hint.add_css_class("dim-label");
     hint.add_css_class("caption");
     outer.append(&label);
+    let unhide = gtk::Button::new();
+    unhide.add_css_class("flat");
+    unhide.set_halign(gtk::Align::Center);
+    unhide.set_visible(false);
     outer.append(&cards);
+    outer.append(&unhide);
     outer.append(&hint);
-    (outer, cards, label, hint)
+    (outer, cards, label, hint, unhide)
 }
 
 fn install_css() {
@@ -154,6 +170,16 @@ impl App {
             Some(Err(e)) => (Config::default(), Some(e.to_string())),
             None => (Config::default(), None),
         };
+        let prefs_path = config_path
+            .as_deref()
+            .map(|path| path.with_file_name("devices.json"));
+        let (prefs, prefs_path, prefs_error) = match prefs_path {
+            Some(path) => match DevicePrefs::load(&path) {
+                Ok(prefs) => (prefs, Some(path), None),
+                Err(e) => (DevicePrefs::default(), None, Some(e.to_string())),
+            },
+            None => (DevicePrefs::default(), None, None),
+        };
         let config_path = config_path.filter(|_| config_error.is_none());
 
         let host = gtk::Entry::new();
@@ -174,8 +200,9 @@ impl App {
         header.pack_end(&save);
         header.pack_end(&load);
 
-        let (here_column, here, _, here_hint) = column("This computer");
-        let (there_column, there, there_heading, there_hint) = column("Other computer");
+        let (here_column, here, _, here_hint, unhide_here) = column("This computer");
+        let (there_column, there, there_heading, there_hint, unhide_there) =
+            column("Other computer");
         let canvas = gtk::DrawingArea::new();
         canvas.set_hexpand(true);
         canvas.set_vexpand(true);
@@ -229,6 +256,10 @@ impl App {
                 pointer: None,
                 cards: HashMap::new(),
                 shown: Default::default(),
+                prefs,
+                prefs_path,
+                unnamed: Snapshot::default(),
+                show_hidden: [false; 2],
                 controller: Some(controller),
                 preview: None,
                 connect_when_ready,
@@ -247,6 +278,7 @@ impl App {
                 there_heading,
                 here_hint,
                 there_hint,
+                unhide: [unhide_here, unhide_there],
                 canvas,
                 bar,
             },
@@ -266,6 +298,9 @@ impl App {
         app.widgets.host.grab_focus();
         if let Some(e) = config_error {
             app.toast(&format!("{e}. Changes will not be saved."));
+        }
+        if let Some(e) = prefs_error {
+            app.toast(&format!("{e}. Names and hidden devices will not be saved."));
         }
     }
 
@@ -378,6 +413,28 @@ impl App {
             .autoconnect
             .connect_toggled(move |check| app.set_connect_on_start(check.is_active()));
 
+        for (column, button) in self.widgets.unhide.iter().enumerate() {
+            let app = self.clone();
+            button.connect_clicked(move |_| {
+                {
+                    let mut state = app.state.borrow_mut();
+                    state.show_hidden[column] = !state.show_hidden[column];
+                }
+                app.refresh();
+            });
+        }
+
+        let app = self.clone();
+        self.widgets
+            .bar
+            .rename
+            .connect_clicked(move |_| app.ask_for_name());
+        let app = self.clone();
+        self.widgets
+            .bar
+            .hide
+            .connect_clicked(move |_| app.toggle_hidden());
+
         let app = self.clone();
         self.widgets
             .canvas
@@ -437,7 +494,8 @@ impl App {
                 {
                     let mut state = app.state.borrow_mut();
                     state.meter.update(Instant::now(), &snapshot.counters);
-                    state.snapshot = snapshot;
+                    state.snapshot = model::with_names(snapshot.clone(), &state.prefs);
+                    state.unnamed = snapshot;
                 }
                 app.pin_devices();
                 app.refresh();
@@ -569,26 +627,7 @@ impl App {
 
     /// Brings every widget up to date with the state.
     pub(super) fn refresh(&self) {
-        let (here, there) = {
-            let state = self.state.borrow();
-            let ports = |side| model::ports(side, &state.snapshot, &state.config.pipeline);
-            (ports(Side::Here), ports(Side::There))
-        };
-        // Rebuilding cards would cancel a drag, so only do it when they change.
-        if self.state.borrow().shown != (here.clone(), there.clone()) {
-            self.state.borrow_mut().cards.clear();
-            for (container, ports) in [(&self.widgets.here, &here), (&self.widgets.there, &there)] {
-                while let Some(child) = container.first_child() {
-                    container.remove(&child);
-                }
-                for port in ports {
-                    let card = self.card(port);
-                    container.append(&card);
-                    self.state.borrow_mut().cards.insert(port.end.clone(), card);
-                }
-            }
-            self.state.borrow_mut().shown = (here, there);
-        }
+        self.show_cards();
         self.highlight();
 
         let state = self.state.borrow();

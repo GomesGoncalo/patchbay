@@ -17,6 +17,8 @@ pub(super) struct Bar {
     pub(super) screenshot: gtk::Button,
     pub(super) record: gtk::Button,
     pub(super) open_log: gtk::Button,
+    pub(super) rename: gtk::Button,
+    pub(super) hide: gtk::Button,
     pub(super) level: gtk::LevelBar,
     pub(super) preview: gtk::Button,
     pub(super) remove: gtk::Button,
@@ -92,6 +94,12 @@ impl Bar {
         let preview = gtk::Button::new();
         preview.set_visible(false);
         footer.append(&preview);
+        let rename = gtk::Button::with_label("Rename…");
+        rename.set_visible(false);
+        footer.append(&rename);
+        let hide = gtk::Button::new();
+        hide.set_visible(false);
+        footer.append(&hide);
         footer.append(&remove);
         let autoconnect = gtk::CheckButton::with_label("Connect on startup");
         footer.append(&autoconnect);
@@ -118,6 +126,8 @@ impl Bar {
             screenshot,
             record,
             open_log,
+            rename,
+            hide,
             level,
             preview,
             remove,
@@ -144,6 +154,7 @@ impl App {
         self.show_capture_controls(state);
         self.show_log_button(state);
         self.show_preview_controls(state);
+        self.show_device_controls(state);
         let info = match (&state.selected, connection) {
             (Some(route), _) => {
                 let status = match state.snapshot.routes.iter().find(|(r, _)| r == route) {

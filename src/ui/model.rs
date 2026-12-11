@@ -2,7 +2,8 @@
 
 use crate::controller::{Connection, Inventory, Snapshot};
 use crate::domain::{SinkName, SourceName, VideoNode, VideoSource, VideoTarget};
-use crate::pipeline::{Direction, Incompatible, Inlet, Outlet, Pipeline, Route};
+use crate::pipeline::{Direction, Incompatible, Inlet, Kind, Outlet, Pipeline, Route};
+use crate::prefs::{DeviceId, DevicePrefs};
 use crate::serial::SerialPort;
 
 /// Which column something is in.
@@ -45,6 +46,203 @@ impl End {
             ) => Side::There,
         }
     }
+}
+
+impl End {
+    pub fn kind(&self) -> Kind {
+        match self {
+            Self::From(
+                Outlet::LocalInput(_) | Outlet::RemoteNewSpeaker | Outlet::RemoteOutput(_),
+            )
+            | Self::To(Inlet::RemoteNewMic | Inlet::LocalOutput(_)) => Kind::Audio,
+            Self::From(Outlet::LocalVideo(_) | Outlet::RemoteVideo(_))
+            | Self::To(Inlet::LocalView(_) | Inlet::RemoteView(_)) => Kind::Video,
+            Self::From(Outlet::LocalSerial(_) | Outlet::RemoteSerial(_))
+            | Self::To(Inlet::LocalNewSerial | Inlet::RemoteNewSerial) => Kind::Serial,
+            Self::From(Outlet::LocalClipboard) | Self::To(Inlet::RemoteClipboard) => {
+                Kind::Clipboard
+            }
+        }
+    }
+
+    /// What this end is remembered as.
+    pub fn id(&self) -> DeviceId {
+        let view = |target: &VideoTarget| match target {
+            VideoTarget::Camera(node) => node.to_string(),
+            VideoTarget::Window => "window".into(),
+        };
+        let what = match self {
+            Self::From(Outlet::LocalInput(name)) => format!("input {name}"),
+            Self::From(Outlet::RemoteNewSpeaker) => "new speaker".into(),
+            Self::From(Outlet::RemoteOutput(name)) => format!("output {name}"),
+            Self::From(Outlet::LocalVideo(source) | Outlet::RemoteVideo(source)) => {
+                format!("video {source}")
+            }
+            Self::From(Outlet::LocalSerial(port) | Outlet::RemoteSerial(port)) => {
+                format!("serial {port}")
+            }
+            Self::From(Outlet::LocalClipboard) | Self::To(Inlet::RemoteClipboard) => {
+                "clipboard".into()
+            }
+            Self::To(Inlet::RemoteNewMic) => "new microphone".into(),
+            Self::To(Inlet::LocalOutput(name)) => format!("output {name}"),
+            Self::To(Inlet::LocalView(target) | Inlet::RemoteView(target)) => {
+                format!("view {}", view(target))
+            }
+            Self::To(Inlet::LocalNewSerial | Inlet::RemoteNewSerial) => "new serial".into(),
+        };
+        let side = match self.side() {
+            Side::Here => "here",
+            Side::There => "there",
+        };
+        DeviceId(format!("{side} {what}"))
+    }
+
+    /// Whether this is an actual device, which the user may want to name,
+    /// rather than something lanaudio offers to create.
+    pub fn can_be_renamed(&self) -> bool {
+        match self {
+            Self::From(
+                Outlet::LocalInput(_)
+                | Outlet::RemoteOutput(_)
+                | Outlet::LocalVideo(_)
+                | Outlet::RemoteVideo(_)
+                | Outlet::LocalSerial(_)
+                | Outlet::RemoteSerial(_),
+            )
+            | Self::To(
+                Inlet::LocalOutput(_)
+                | Inlet::LocalView(VideoTarget::Camera(_))
+                | Inlet::RemoteView(VideoTarget::Camera(_)),
+            ) => true,
+            Self::From(Outlet::RemoteNewSpeaker | Outlet::LocalClipboard)
+            | Self::To(
+                Inlet::RemoteNewMic
+                | Inlet::LocalView(VideoTarget::Window)
+                | Inlet::RemoteView(VideoTarget::Window)
+                | Inlet::LocalNewSerial
+                | Inlet::RemoteNewSerial
+                | Inlet::RemoteClipboard,
+            ) => false,
+        }
+    }
+}
+
+/// The snapshot with the user's own names in place of the devices'.
+pub fn with_names(mut snapshot: Snapshot, prefs: &DevicePrefs) -> Snapshot {
+    let rename = |end: End, label: &mut String| {
+        if let Some(name) = prefs.name(&end.id()) {
+            name.as_str().clone_into(label);
+        }
+    };
+    for d in &mut snapshot.local.inputs {
+        rename(End::From(Outlet::LocalInput(d.name.clone())), &mut d.label);
+    }
+    for d in &mut snapshot.local.outputs {
+        rename(End::To(Inlet::LocalOutput(d.name.clone())), &mut d.label);
+    }
+    for d in &mut snapshot.remote.outputs {
+        rename(
+            End::From(Outlet::RemoteOutput(d.name.clone())),
+            &mut d.label,
+        );
+    }
+    type Video = fn(VideoSource) -> Outlet;
+    type View = fn(VideoTarget) -> Inlet;
+    type Serial = fn(SerialPort) -> Outlet;
+    let sides: [(&mut Inventory, Video, View, Serial); 2] = [
+        (
+            &mut snapshot.local,
+            Outlet::LocalVideo,
+            Inlet::LocalView,
+            Outlet::LocalSerial,
+        ),
+        (
+            &mut snapshot.remote,
+            Outlet::RemoteVideo,
+            Inlet::RemoteView,
+            Outlet::RemoteSerial,
+        ),
+    ];
+    for (inventory, video, view, serial) in sides {
+        for d in &mut inventory.video.captures {
+            let source = VideoSource::Camera(d.path.clone());
+            rename(End::From(video(source)), &mut d.label);
+        }
+        for s in &mut inventory.video.screens {
+            let source = VideoSource::Screen(s.name.clone());
+            rename(End::From(video(source)), &mut s.label);
+        }
+        for d in &mut inventory.video.loopbacks {
+            rename(End::To(view(VideoTarget::Camera(d.node))), &mut d.label);
+        }
+        for d in &mut inventory.serial {
+            rename(End::From(serial(d.port.clone())), &mut d.label);
+        }
+    }
+    snapshot
+}
+
+/// What one column shows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Column {
+    /// Cards grouped by what they carry, without empty groups.
+    pub sections: Vec<(Kind, Vec<Port>)>,
+    /// How many cards the user has hidden, shown or not.
+    pub hidden: usize,
+}
+
+pub fn heading(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Audio => "Audio",
+        Kind::Video => "Video",
+        Kind::Serial => "Serial",
+        Kind::Clipboard => "Other",
+    }
+}
+
+fn in_use(end: &End, pipeline: &Pipeline) -> bool {
+    pipeline
+        .routes()
+        .iter()
+        .any(|r| *end == End::From(r.outlet()) || *end == End::To(r.inlet()))
+}
+
+/// Whether the user may hide this card. One with a wire has to stay.
+pub fn can_be_hidden(end: &End, pipeline: &Pipeline) -> bool {
+    !in_use(end, pipeline)
+}
+
+pub fn column(
+    side: Side,
+    snapshot: &Snapshot,
+    pipeline: &Pipeline,
+    prefs: &DevicePrefs,
+    show_hidden: bool,
+) -> Column {
+    let mut hidden = 0;
+    let mut cards = Vec::new();
+    for mut card in ports(side, snapshot, pipeline) {
+        if prefs.is_hidden(&card.end.id()) && !in_use(&card.end, pipeline) {
+            hidden += 1;
+            if !show_hidden {
+                continue;
+            }
+            card.detail = "hidden";
+        }
+        cards.push(card);
+    }
+    // A stable sort, so each group keeps its order.
+    cards.sort_by_key(|card| card.end.kind());
+    let mut sections: Vec<(Kind, Vec<Port>)> = Vec::new();
+    for card in cards {
+        let kind = card.end.kind();
+        match sections.last_mut() {
+            Some((last, group)) if *last == kind => group.push(card),
+            _ => sections.push((kind, vec![card])),
+        }
+    }
+    Column { sections, hidden }
 }
 
 /// Joins two ends, in whichever order the user picked them.
@@ -722,5 +920,76 @@ mod tests {
             "Shure → New virtual microphone"
         );
         assert!(consequence(&route, &snapshot()).contains("Shure"));
+    }
+
+    fn titles(column: &Column) -> Vec<&str> {
+        column
+            .sections
+            .iter()
+            .flat_map(|(_, cards)| cards.iter().map(|c| c.title.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn cards_are_grouped_by_what_they_carry() {
+        let column = column(
+            Side::There,
+            &Snapshot::default(),
+            &Pipeline::default(),
+            &DevicePrefs::default(),
+            false,
+        );
+        let kinds: Vec<Kind> = column.sections.iter().map(|(kind, _)| *kind).collect();
+        assert_eq!(kinds, [Kind::Audio, Kind::Clipboard]);
+        assert_eq!(column.sections[0].1.len(), 2);
+    }
+
+    #[test]
+    fn a_hidden_card_stays_away_until_asked_for() {
+        let mut prefs = DevicePrefs::default();
+        let clipboard = End::To(Inlet::RemoteClipboard);
+        prefs.set_hidden(clipboard.id(), true);
+        let there = |show| {
+            column(
+                Side::There,
+                &Snapshot::default(),
+                &Pipeline::default(),
+                &prefs,
+                show,
+            )
+        };
+        assert_eq!(there(false).hidden, 1);
+        assert!(!titles(&there(false)).contains(&"Clipboard"));
+        assert!(titles(&there(true)).contains(&"Clipboard"));
+    }
+
+    #[test]
+    fn a_hidden_card_with_a_wire_is_shown_anyway() {
+        let mut prefs = DevicePrefs::default();
+        prefs.set_hidden(mic().id(), true);
+        let mut pipeline = Pipeline::default();
+        let route = join(&mic(), &End::To(Inlet::RemoteNewMic)).unwrap();
+        pipeline.add(route).unwrap();
+        let here = column(Side::Here, &snapshot(), &pipeline, &prefs, false);
+        assert_eq!(here.hidden, 0);
+        assert!(!can_be_hidden(&mic(), &pipeline));
+        assert!(here.sections[0].1.iter().any(|c| c.end == mic()));
+    }
+
+    #[test]
+    fn the_users_names_replace_the_devices_names() {
+        let mut prefs = DevicePrefs::default();
+        prefs.rename(mic().id(), Some("Desk mic".parse().unwrap()));
+        let named = with_names(snapshot(), &prefs);
+        assert_eq!(title(&mic(), &named), "Desk mic");
+        let route = join(&mic(), &End::To(Inlet::RemoteNewMic)).unwrap();
+        assert!(consequence(&route, &named).contains("Desk mic"));
+    }
+
+    #[test]
+    fn the_same_name_on_the_two_computers_is_two_devices() {
+        let here = End::To(Inlet::LocalOutput("hp".parse().unwrap()));
+        let there = End::From(Outlet::RemoteOutput("hp".parse().unwrap()));
+        assert_ne!(here.id(), there.id());
     }
 }
