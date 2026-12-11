@@ -43,6 +43,15 @@ impl LatencyBuffer {
         }
     }
 
+    /// Changes how much may queue. Shrinking discards the oldest audio that no
+    /// longer fits, without counting it as dropped: that was the user's choice,
+    /// not the network falling behind.
+    pub fn set_capacity(&mut self, capacity_frames: NonZeroUsize) {
+        self.capacity = capacity_frames.get() * FRAME_BYTES;
+        let excess = self.data.len().saturating_sub(self.capacity);
+        self.data.drain(..excess);
+    }
+
     /// Fills `out` with the oldest whole frames and returns the bytes written.
     pub fn pop(&mut self, out: &mut [u8]) -> usize {
         let n = out.len().min(self.data.len());
@@ -112,6 +121,18 @@ mod tests {
         let mut too_small = [0; FRAME_BYTES - 1];
         assert_eq!(b.pop(&mut too_small), 0);
         assert_eq!(b.len(), FRAME_BYTES);
+    }
+
+    #[test]
+    fn resizing_keeps_the_newest_audio_and_is_not_a_drop() {
+        let mut b = buffer(4);
+        b.push(&frames(&[1, 2, 3, 4]));
+        b.set_capacity(NonZeroUsize::new(2).unwrap());
+        assert_eq!(b.dropped_frames(), 0);
+        b.set_capacity(NonZeroUsize::new(3).unwrap());
+        b.push(&frames(&[5, 6]));
+        assert_eq!(drain(&mut b), frames(&[4, 5, 6]));
+        assert_eq!(b.dropped_frames(), 1);
     }
 
     #[test]
