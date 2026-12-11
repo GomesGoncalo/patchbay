@@ -1,0 +1,638 @@
+//! The window: two columns of devices with wires drawn between them.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::f64::consts::FRAC_PI_2;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use libadwaita::prelude::*;
+use libadwaita::{self as adw, gtk};
+
+use gtk::{cairo, gdk, gio, glib};
+
+use super::model::{self, End, Port, Side};
+use super::presets_menu;
+use super::wire::Curve;
+use crate::capture::{self, Tap, Taps};
+use crate::config::{self, Config};
+use crate::controller::{Command, Connection, Controller, Inventory, Snapshot};
+use crate::domain::{SshHost, VideoSource};
+use crate::live::SshConnector;
+use crate::log;
+use crate::pipeline::{Delay, Kind, Outlet, Pipeline, Route, Settings};
+use crate::presets::Presets;
+use crate::preview::{Listening, Watching};
+use crate::relay::Status;
+use crate::serial::Baud;
+use crate::stats::{self, Meter};
+use crate::video::pipeline::Quality;
+
+mod bar;
+mod board;
+mod setup;
+
+use bar::Bar;
+
+const CLICK_TOLERANCE: f64 = 10.0;
+
+const CSS: &str = "
+.port { padding: 8px 12px; }
+.port.picked { outline: 3px solid @accent_color; }
+.port.compatible { outline: 2px dashed @accent_color; }
+.port.incompatible { opacity: 0.35; }
+";
+
+struct State {
+    config: Config,
+    config_path: Option<PathBuf>,
+    snapshot: Snapshot,
+    /// First end of a wire being drawn.
+    picked: Option<End>,
+    selected: Option<Route>,
+    /// Where the pointer is while dragging, in canvas coordinates.
+    pointer: Option<(f64, f64)>,
+    cards: HashMap<End, gtk::Button>,
+    shown: (Vec<Port>, Vec<Port>),
+    controller: Option<Controller>,
+    /// At most one device is being looked at.
+    preview: Option<Preview>,
+    /// Set until the connection asked for on startup has been made.
+    connect_when_ready: bool,
+    /// For saving what goes through running wires.
+    taps: Taps,
+    meter: Meter,
+}
+
+enum Preview {
+    Input(Listening),
+    Camera(Watching),
+}
+
+#[derive(Clone)]
+struct Widgets {
+    window: adw::ApplicationWindow,
+    toasts: adw::ToastOverlay,
+    host: gtk::Entry,
+    connect: gtk::Button,
+    load: gtk::Button,
+    save: gtk::Button,
+    here: gtk::Box,
+    there: gtk::Box,
+    there_heading: gtk::Label,
+    here_hint: gtk::Label,
+    there_hint: gtk::Label,
+    canvas: gtk::DrawingArea,
+    bar: Bar,
+}
+
+#[derive(Clone)]
+struct App {
+    state: Rc<RefCell<State>>,
+    widgets: Widgets,
+}
+
+pub fn run() -> ExitCode {
+    log::start();
+    let app = adw::Application::builder()
+        .application_id("io.github.lanaudio")
+        .build();
+    app.connect_activate(|app| match app.active_window() {
+        Some(window) => window.present(),
+        None => App::build(app),
+    });
+    if app.run() == glib::ExitCode::SUCCESS {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// A heading, the cards, and advice below them.
+fn column(heading: &str) -> (gtk::Box, gtk::Box, gtk::Label, gtk::Label) {
+    let outer = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    outer.set_width_request(280);
+    let label = gtk::Label::new(Some(heading));
+    label.add_css_class("title-4");
+    let cards = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    let hint = gtk::Label::new(None);
+    hint.set_wrap(true);
+    hint.set_max_width_chars(36);
+    hint.set_selectable(true);
+    hint.set_can_focus(false);
+    hint.add_css_class("dim-label");
+    hint.add_css_class("caption");
+    outer.append(&label);
+    outer.append(&cards);
+    outer.append(&hint);
+    (outer, cards, label, hint)
+}
+
+fn install_css() {
+    let provider = gtk::CssProvider::new();
+    provider.load_from_string(CSS);
+    if let Some(display) = gdk::Display::default() {
+        gtk::style_context_add_provider_for_display(
+            &display,
+            &provider,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+    }
+}
+
+impl App {
+    fn build(application: &adw::Application) {
+        install_css();
+        let config_path = config::default_path();
+        let loaded = config_path.as_deref().map(Config::load);
+        let (config, config_error) = match loaded {
+            Some(Ok(config)) => (config, None),
+            // Keep the broken file for the user to fix rather than overwrite it.
+            Some(Err(e)) => (Config::default(), Some(e.to_string())),
+            None => (Config::default(), None),
+        };
+        let config_path = config_path.filter(|_| config_error.is_none());
+
+        let host = gtk::Entry::new();
+        host.set_placeholder_text(Some("SSH host, e.g. work-laptop"));
+        host.set_width_chars(28);
+        if let Some(saved) = &config.host {
+            host.set_text(saved.as_str());
+        }
+        let connect = gtk::Button::with_label("Connect");
+
+        let header = adw::HeaderBar::new();
+        header.pack_start(&host);
+        header.pack_start(&connect);
+        let save = gtk::Button::with_label("Save…");
+        save.set_tooltip_text(Some("Save this setup to a file"));
+        let load = gtk::Button::with_label("Load…");
+        load.set_tooltip_text(Some("Load a setup from a file"));
+        header.pack_end(&save);
+        header.pack_end(&load);
+
+        let (here_column, here, _, here_hint) = column("This computer");
+        let (there_column, there, there_heading, there_hint) = column("Other computer");
+        let canvas = gtk::DrawingArea::new();
+        canvas.set_hexpand(true);
+        canvas.set_vexpand(true);
+        canvas.set_width_request(220);
+
+        let board = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        board.set_margin_top(16);
+        board.set_margin_bottom(16);
+        board.set_margin_start(16);
+        board.set_margin_end(16);
+        board.append(&here_column);
+        board.append(&canvas);
+        board.append(&there_column);
+        let scroll = gtk::ScrolledWindow::new();
+        scroll.set_child(Some(&board));
+        scroll.set_vexpand(true);
+
+        let toasts = adw::ToastOverlay::new();
+        toasts.set_child(Some(&scroll));
+        let view = adw::ToolbarView::new();
+        view.add_top_bar(&header);
+        view.set_content(Some(&toasts));
+        let (bar, bar_box) = Bar::new();
+        view.add_bottom_bar(&bar_box);
+
+        let window = adw::ApplicationWindow::builder()
+            .application(application)
+            .title("lanaudio")
+            .default_width(960)
+            .default_height(640)
+            .content(&view)
+            .build();
+
+        let askpass = std::env::current_exe().ok();
+        let config_file = std::env::var_os("LANAUDIO_SSH_CONFIG").map(PathBuf::from);
+        let taps = Taps::default();
+        let for_wires = taps.clone();
+        let controller =
+            Controller::spawn(move || SshConnector::new(askpass, config_file, for_wires));
+        controller.send(Command::SetPipeline(config.pipeline.clone()));
+
+        let connect_when_ready = config.connect_on_start && config.host.is_some();
+
+        let app = App {
+            state: Rc::new(RefCell::new(State {
+                config,
+                config_path,
+                snapshot: Snapshot::default(),
+                picked: None,
+                selected: None,
+                pointer: None,
+                cards: HashMap::new(),
+                shown: Default::default(),
+                controller: Some(controller),
+                preview: None,
+                connect_when_ready,
+                taps,
+                meter: Meter::default(),
+            })),
+            widgets: Widgets {
+                window,
+                toasts,
+                host,
+                connect,
+                load,
+                save,
+                here,
+                there,
+                there_heading,
+                here_hint,
+                there_hint,
+                canvas,
+                bar,
+            },
+        };
+        app.widgets
+            .bar
+            .autoconnect
+            .set_active(app.state.borrow().config.connect_on_start);
+        app.wire_signals(&board);
+        // Without a usable config directory there is nowhere to keep presets.
+        if let Some(path) = &app.state.borrow().config_path {
+            let menu = presets_menu::button(Presets::beside(path), Rc::new(app.clone()));
+            header.pack_start(&menu);
+        }
+        app.refresh();
+        app.widgets.window.present();
+        app.widgets.host.grab_focus();
+        if let Some(e) = config_error {
+            app.toast(&format!("{e}. Changes will not be saved."));
+        }
+    }
+
+    fn wire_signals(&self, board: &gtk::Box) {
+        let app = self.clone();
+        self.widgets
+            .connect
+            .connect_clicked(move |_| app.toggle_connection());
+        let app = self.clone();
+        self.widgets
+            .host
+            .connect_activate(move |_| app.toggle_connection());
+
+        let app = self.clone();
+        self.widgets
+            .save
+            .connect_clicked(move |_| app.choose_file_to_save());
+        let app = self.clone();
+        self.widgets
+            .load
+            .connect_clicked(move |_| app.choose_file_to_load());
+
+        let app = self.clone();
+        self.widgets.bar.delay.connect_value_changed(move |spin| {
+            // The range of the widget keeps this within bounds.
+            if let Ok(delay) = Delay::from_ms(spin.value_as_int().unsigned_abs()) {
+                app.change_settings(|settings| settings.delay = delay);
+            }
+        });
+        let app = self.clone();
+        self.widgets
+            .bar
+            .quality
+            .connect_selected_notify(move |list| {
+                if let Some(&quality) = Quality::ALL.get(list.selected() as usize) {
+                    app.change_settings(|settings| settings.quality = quality);
+                }
+            });
+
+        let app = self.clone();
+        self.widgets.bar.mirror.connect_toggled(move |check| {
+            let mirror = check.is_active();
+            app.change_settings(|settings| settings.mirror = mirror);
+        });
+
+        let app = self.clone();
+        self.widgets.bar.mute.connect_toggled(move |check| {
+            let muted = check.is_active();
+            app.change_settings(|settings| settings.muted = muted);
+        });
+
+        let app = self.clone();
+        self.widgets.bar.baud.connect_selected_notify(move |list| {
+            if let Some(&baud) = Baud::ALL.get(list.selected() as usize) {
+                app.change_settings(|settings| settings.baud = baud);
+            }
+        });
+
+        let app = self.clone();
+        self.widgets.bar.add_audio.connect_clicked(move |_| {
+            if let Some(audio) = app.companion_audio() {
+                app.add_wire(audio);
+                app.refresh();
+            }
+        });
+
+        let app = self.clone();
+        self.widgets.bar.restart.connect_clicked(move |_| {
+            let selected = app.state.borrow().selected.clone();
+            if let Some(route) = selected {
+                app.send(Command::Restart(route));
+            }
+        });
+
+        let app = self.clone();
+        self.widgets
+            .bar
+            .open_log
+            .connect_clicked(move |_| app.open_log());
+
+        let app = self.clone();
+        self.widgets
+            .bar
+            .screenshot
+            .connect_clicked(move |_| app.take_screenshot());
+        let app = self.clone();
+        self.widgets
+            .bar
+            .record
+            .connect_clicked(move |_| app.toggle_recording());
+
+        let app = self.clone();
+        self.widgets
+            .bar
+            .preview
+            .connect_clicked(move |_| app.toggle_preview());
+
+        let app = self.clone();
+        self.widgets.bar.remove.connect_clicked(move |_| {
+            let selected = app.state.borrow_mut().selected.take();
+            if let Some(route) = selected {
+                app.state.borrow_mut().config.pipeline.remove(&route);
+                app.pipeline_changed();
+            }
+        });
+
+        let app = self.clone();
+        self.widgets
+            .bar
+            .autoconnect
+            .connect_toggled(move |check| app.set_connect_on_start(check.is_active()));
+
+        let app = self.clone();
+        self.widgets
+            .canvas
+            .set_draw_func(move |_, cr, width, _| app.draw(cr, f64::from(width)));
+
+        let click = gtk::GestureClick::new();
+        let app = self.clone();
+        click.connect_released(move |_, _, x, y| {
+            let width = f64::from(app.widgets.canvas.width());
+            let hit = {
+                let state = app.state.borrow();
+                state
+                    .config
+                    .pipeline
+                    .routes()
+                    .iter()
+                    .filter_map(|r| Some((app.curve(&state, r, width)?.distance(x, y), r)))
+                    .filter(|(distance, _)| *distance <= CLICK_TOLERANCE)
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                    .map(|(_, r)| r.clone())
+            };
+            {
+                let mut state = app.state.borrow_mut();
+                state.selected = hit;
+                state.picked = None;
+            }
+            app.refresh();
+        });
+        self.widgets.canvas.add_controller(click);
+
+        // Follows the pointer during a drag so the new wire can be drawn.
+        let motion = gtk::DropControllerMotion::new();
+        let app = self.clone();
+        let origin = board.clone();
+        motion.connect_motion(move |_, x, y| {
+            let point = gtk::graphene::Point::new(x as f32, y as f32);
+            let local = origin.compute_point(&app.widgets.canvas, &point);
+            app.state.borrow_mut().pointer = local.map(|p| (f64::from(p.x()), f64::from(p.y())));
+            app.widgets.canvas.queue_draw();
+        });
+        board.add_controller(motion);
+
+        let app = self.clone();
+        glib::timeout_add_local(Duration::from_millis(150), move || {
+            let latest = app
+                .state
+                .borrow()
+                .controller
+                .as_ref()
+                .and_then(Controller::latest);
+            if let Some(snapshot) = latest {
+                if let Connection::Failed(e) = &snapshot.connection
+                    && app.state.borrow().snapshot.connection != snapshot.connection
+                {
+                    app.toast(e);
+                }
+                {
+                    let mut state = app.state.borrow_mut();
+                    state.meter.update(Instant::now(), &snapshot.counters);
+                    state.snapshot = snapshot;
+                }
+                app.pin_devices();
+                app.refresh();
+                app.connect_on_start_if_due();
+            }
+            app.update_preview();
+            // Card positions are only known after layout, so keep redrawing.
+            app.widgets.canvas.queue_draw();
+            glib::ControlFlow::Continue
+        });
+
+        let app = self.clone();
+        self.widgets.window.connect_close_request(move |_| {
+            let (controller, connecting) = {
+                let mut state = app.state.borrow_mut();
+                let connecting = state.snapshot.connection == Connection::Connecting;
+                (state.controller.take(), connecting)
+            };
+            if connecting {
+                // The worker is waiting for a login; do not freeze waiting for
+                // it. Nothing has been created on the other computer yet.
+                std::mem::forget(controller);
+            } else {
+                // Waits for the other computer to be cleaned up.
+                drop(controller);
+            }
+            glib::Propagation::Proceed
+        });
+    }
+
+    /// Rewrites wires that name devices by number, now that their stable names
+    /// are known.
+    fn pin_devices(&self) {
+        let changed = {
+            let mut state = self.state.borrow_mut();
+            let renames: Vec<(Route, Route)> = state
+                .config
+                .pipeline
+                .routes()
+                .iter()
+                .filter_map(|old| Some((old.clone(), model::pinned(old, &state.snapshot)?)))
+                .collect();
+            let mut changed = false;
+            for (old, new) in renames {
+                if state.config.pipeline.replace(&old, new.clone()) {
+                    if state.selected.as_ref() == Some(&old) {
+                        state.selected = Some(new);
+                    }
+                    changed = true;
+                }
+            }
+            changed
+        };
+        if changed {
+            self.pipeline_changed();
+        }
+    }
+
+    pub(super) fn toast(&self, message: &str) {
+        let toast = adw::Toast::new(&glib::markup_escape_text(message));
+        toast.set_timeout(8);
+        self.widgets.toasts.add_toast(toast);
+    }
+
+    pub(super) fn send(&self, command: Command) {
+        if let Some(controller) = &self.state.borrow().controller {
+            controller.send(command);
+        }
+    }
+
+    pub(super) fn pipeline_changed(&self) {
+        self.save();
+        let pipeline = self.state.borrow().config.pipeline.clone();
+        self.send(Command::SetPipeline(pipeline));
+        self.refresh();
+    }
+
+    /// Changes the selected wire. Does nothing if the value is already so,
+    /// which is the case when the widgets are only being filled in.
+    fn change_settings(&self, change: impl FnOnce(&mut Settings)) {
+        {
+            // Busy means this was called while filling in the widgets.
+            let Ok(mut state) = self.state.try_borrow_mut() else {
+                return;
+            };
+            let Some(route) = state.selected.clone() else {
+                return;
+            };
+            let before = state.config.pipeline.settings(&route);
+            let mut after = before;
+            change(&mut after);
+            if after == before {
+                return;
+            }
+            state.config.pipeline.set_settings(&route, after);
+        }
+        self.pipeline_changed();
+    }
+
+    fn toggle_connection(&self) {
+        let connection = self.state.borrow().snapshot.connection.clone();
+        match connection {
+            Connection::Connecting => {}
+            Connection::Connected | Connection::Reconnecting(_) => self.send(Command::Disconnect),
+            Connection::Disconnected | Connection::Failed(_) => {
+                match self.widgets.host.text().parse::<SshHost>() {
+                    Ok(host) => self.ask_to_connect(host),
+                    Err(e) => self.toast(&e.to_string()),
+                }
+            }
+        }
+    }
+
+    /// Waits until this computer's devices are known, so wires are pinned to
+    /// them before starting.
+    fn connect_on_start_if_due(&self) {
+        let due = {
+            let mut state = self.state.borrow_mut();
+            let ready = state.snapshot.local != Inventory::default();
+            ready && std::mem::take(&mut state.connect_when_ready)
+        };
+        if due {
+            let host = self.state.borrow().config.host.clone();
+            if let Some(host) = host {
+                self.send(Command::Connect(host));
+            }
+        }
+    }
+
+    /// Brings every widget up to date with the state.
+    pub(super) fn refresh(&self) {
+        let (here, there) = {
+            let state = self.state.borrow();
+            let ports = |side| model::ports(side, &state.snapshot, &state.config.pipeline);
+            (ports(Side::Here), ports(Side::There))
+        };
+        // Rebuilding cards would cancel a drag, so only do it when they change.
+        if self.state.borrow().shown != (here.clone(), there.clone()) {
+            self.state.borrow_mut().cards.clear();
+            for (container, ports) in [(&self.widgets.here, &here), (&self.widgets.there, &there)] {
+                while let Some(child) = container.first_child() {
+                    container.remove(&child);
+                }
+                for port in ports {
+                    let card = self.card(port);
+                    container.append(&card);
+                    self.state.borrow_mut().cards.insert(port.end.clone(), card);
+                }
+            }
+            self.state.borrow_mut().shown = (here, there);
+        }
+        self.highlight();
+
+        let state = self.state.borrow();
+        let connection = &state.snapshot.connection;
+        self.widgets.connect.set_label(match connection {
+            Connection::Connected => "Disconnect",
+            Connection::Reconnecting(_) => "Stop reconnecting",
+            Connection::Connecting => "Connecting…",
+            Connection::Disconnected | Connection::Failed(_) => "Connect",
+        });
+        self.widgets
+            .connect
+            .set_sensitive(*connection != Connection::Connecting);
+        let idle = matches!(connection, Connection::Disconnected | Connection::Failed(_));
+        self.widgets.host.set_sensitive(idle);
+        let heading = match (&state.config.host, connection) {
+            (Some(host), Connection::Connected) => host.to_string(),
+            _ => "Other computer".to_owned(),
+        };
+        self.widgets.there_heading.set_label(&heading);
+        for (label, side) in [
+            (&self.widgets.here_hint, Side::Here),
+            (&self.widgets.there_hint, Side::There),
+        ] {
+            let hint = model::hint(side, &state.snapshot, &state.config.pipeline);
+            label.set_visible(hint.is_some());
+            label.set_label(hint.as_deref().unwrap_or_default());
+        }
+
+        self.show_bar(&state);
+        self.widgets.canvas.queue_draw();
+    }
+}
+
+impl presets_menu::Window for App {
+    fn current_setup(&self) -> Config {
+        self.config_to_save()
+    }
+
+    fn use_setup(&self, setup: Config) {
+        self.use_config(setup);
+    }
+
+    fn report(&self, message: &str) {
+        self.toast(message);
+    }
+}

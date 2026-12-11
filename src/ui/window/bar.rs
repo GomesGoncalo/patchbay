@@ -1,0 +1,436 @@
+//! The bar under the board: what is selected, and what can be done with it.
+
+use super::*;
+
+/// The widgets of the bar. Most only show for the wires they apply to.
+#[derive(Clone)]
+pub(super) struct Bar {
+    pub(super) info: gtk::Label,
+    pub(super) delay_box: gtk::Box,
+    pub(super) delay: gtk::SpinButton,
+    pub(super) quality: gtk::DropDown,
+    pub(super) mirror: gtk::CheckButton,
+    pub(super) mute: gtk::CheckButton,
+    pub(super) baud: gtk::DropDown,
+    pub(super) add_audio: gtk::Button,
+    pub(super) restart: gtk::Button,
+    pub(super) screenshot: gtk::Button,
+    pub(super) record: gtk::Button,
+    pub(super) open_log: gtk::Button,
+    pub(super) level: gtk::LevelBar,
+    pub(super) preview: gtk::Button,
+    pub(super) remove: gtk::Button,
+    pub(super) autoconnect: gtk::CheckButton,
+}
+
+impl Bar {
+    /// The widgets, and the box that holds them.
+    pub(super) fn new() -> (Self, gtk::Box) {
+        let info = gtk::Label::new(None);
+        info.set_wrap(true);
+        info.set_hexpand(true);
+        info.set_xalign(0.0);
+        let remove = gtk::Button::with_label("Remove wire");
+        remove.add_css_class("destructive-action");
+        remove.set_visible(false);
+        let footer = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        footer.set_margin_top(8);
+        footer.set_margin_bottom(8);
+        footer.set_margin_start(16);
+        footer.set_margin_end(16);
+        let delay = gtk::SpinButton::with_range(0.0, f64::from(Delay::MAX_MS), 10.0);
+        delay.set_tooltip_text(Some("Delay this audio to line it up with video"));
+        let delay_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        delay_box.append(&gtk::Label::new(Some("Delay (ms)")));
+        delay_box.append(&delay);
+        delay_box.set_visible(false);
+        let quality = gtk::DropDown::from_strings(&[
+            "480p · 1 Mbit/s",
+            "720p · 4 Mbit/s",
+            "1080p · 8 Mbit/s",
+            "Native · 20 Mbit/s",
+        ]);
+        quality.set_visible(false);
+        let rates = Baud::ALL.map(|b| format!("{} baud", b.rate()));
+        let baud = gtk::DropDown::from_strings(&rates.each_ref().map(String::as_str));
+        baud.set_visible(false);
+        footer.append(&delay_box);
+        footer.append(&quality);
+        let mirror = gtk::CheckButton::with_label("Mirror");
+        mirror.set_tooltip_text(Some("Flip the picture left to right"));
+        mirror.set_visible(false);
+        footer.append(&mirror);
+        let mute = gtk::CheckButton::new();
+        mute.set_visible(false);
+        footer.append(&mute);
+        footer.append(&baud);
+        let add_audio = gtk::Button::with_label("Also send its audio");
+        add_audio.set_tooltip_text(Some("Add a separate wire for this device's sound"));
+        add_audio.set_visible(false);
+        footer.append(&add_audio);
+        let restart = gtk::Button::new();
+        restart.set_visible(false);
+        footer.append(&restart);
+        let screenshot = gtk::Button::with_label("Screenshot");
+        screenshot.set_visible(false);
+        footer.append(&screenshot);
+        let record = gtk::Button::new();
+        record.set_visible(false);
+        footer.append(&record);
+        let open_log = gtk::Button::with_label("Open log");
+        open_log.set_visible(false);
+        footer.append(&open_log);
+        let level = gtk::LevelBar::new();
+        level.set_width_request(160);
+        level.set_valign(gtk::Align::Center);
+        // The default colours suggest a high level is bad.
+        for offset in ["low", "high", "full"] {
+            level.remove_offset_value(Some(offset));
+        }
+        level.set_visible(false);
+        footer.append(&level);
+        let preview = gtk::Button::new();
+        preview.set_visible(false);
+        footer.append(&preview);
+        footer.append(&remove);
+        let autoconnect = gtk::CheckButton::with_label("Connect on startup");
+        footer.append(&autoconnect);
+
+        // The description goes above the controls, which for some wires need
+        // the whole width.
+        footer.set_halign(gtk::Align::End);
+        let bottom = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        info.set_margin_top(8);
+        info.set_margin_start(16);
+        info.set_margin_end(16);
+        bottom.append(&info);
+        bottom.append(&footer);
+        let widgets = Self {
+            info,
+            delay_box,
+            delay,
+            quality,
+            mirror,
+            mute,
+            baud,
+            add_audio,
+            restart,
+            screenshot,
+            record,
+            open_log,
+            level,
+            preview,
+            remove,
+            autoconnect,
+        };
+        (widgets, bottom)
+    }
+}
+
+impl App {
+    /// Brings the bar up to date with what is selected.
+    pub(super) fn show_bar(&self, state: &State) {
+        let connection = &state.snapshot.connection;
+        self.widgets
+            .bar
+            .remove
+            .set_visible(state.selected.is_some());
+        // A setting of the app, so only shown when no wire or device is.
+        self.widgets
+            .bar
+            .autoconnect
+            .set_visible(state.selected.is_none() && state.picked.is_none());
+        self.show_settings(state);
+        self.show_capture_controls(state);
+        self.show_log_button(state);
+        self.show_preview_controls(state);
+        let info = match (&state.selected, connection) {
+            (Some(route), _) => {
+                let status = match state.snapshot.routes.iter().find(|(r, _)| r == route) {
+                    Some((_, Status::Starting)) => "starting".to_owned(),
+                    Some((_, Status::Running)) => "running".to_owned(),
+                    Some((_, Status::Failed(e))) => format!("failed: {e}"),
+                    Some((route, Status::Stopped)) if route.shows_in_window() => {
+                        "window closed".to_owned()
+                    }
+                    Some((_, Status::Stopped)) | None => "not running".to_owned(),
+                };
+                let mut wire = model::describe(route, &state.snapshot);
+                if state.config.pipeline.settings(route).muted {
+                    wire.push_str("  [muted]");
+                }
+                let mut info = format!("{wire}  ({status})");
+                if let Some(rates) = state.meter.rates(route) {
+                    info = format!("{info}\n{}", stats::long(route, &rates));
+                }
+                if let Some(path) = model::virtual_port_path(route) {
+                    info = format!("{info}\nVirtual port: {path}");
+                }
+                if let Some(path) = state.taps.get(route).and_then(|tap| tap.recording()) {
+                    info = format!("{info}\n● Saving to {}", path.display());
+                }
+                info
+            }
+            (None, Connection::Failed(e)) => e.clone(),
+            (None, Connection::Reconnecting(e)) => {
+                format!("Connection lost, reconnecting… ({e})")
+            }
+            (None, _) => "Drag from a source to a destination to add a wire, \
+                          or click both ends. Click a wire to inspect it."
+                .to_owned(),
+        };
+        self.widgets.bar.info.set_label(&info);
+    }
+
+    /// The selected wire and its tap, if it is one that can be saved from.
+    pub(super) fn tapped(state: &State) -> Option<(&Route, Arc<Tap>)> {
+        let route = state.selected.as_ref()?;
+        let running = state
+            .snapshot
+            .routes
+            .iter()
+            .any(|(r, status)| r == route && *status == Status::Running);
+        let tap = state.taps.get(route)?;
+        running.then_some((route, tap))
+    }
+
+    pub(super) fn take_screenshot(&self) {
+        let recent = Self::tapped(&self.state.borrow()).map(|(_, tap)| tap.recent());
+        let Some(video) = recent else { return };
+        let app = self.clone();
+        // Decoding takes a moment, so do it off the window's thread.
+        glib::spawn_future_local(async move {
+            match gio::spawn_blocking(move || capture::screenshot(video)).await {
+                Ok(Ok(path)) => app.toast(&format!("Saved {}", path.display())),
+                Ok(Err(e)) => app.toast(&e),
+                Err(_) => app.toast("could not take the screenshot"),
+            }
+        });
+    }
+
+    pub(super) fn toggle_recording(&self) {
+        let (video, tap) = match Self::tapped(&self.state.borrow()) {
+            Some((route, tap)) => (route.kind() == Kind::Video, tap),
+            None => return,
+        };
+        let Some(path) = tap.stop() else {
+            let started = if video {
+                capture::record_video(&tap)
+            } else {
+                capture::record_log(&tap)
+            };
+            if let Err(e) = started {
+                self.toast(&e);
+            }
+            self.refresh();
+            return;
+        };
+        self.refresh();
+        if !video {
+            self.toast(&format!("Saved {}", path.display()));
+            return;
+        }
+        let app = self.clone();
+        glib::spawn_future_local(async move {
+            if let Ok(saved) = gio::spawn_blocking(move || capture::to_mp4(path)).await {
+                app.toast(&format!("Saved {}", saved.display()));
+            }
+        });
+    }
+
+    pub(super) fn open_log(&self) {
+        let Some(path) = log::path() else { return };
+        let file = gio::File::for_path(path);
+        let app = self.clone();
+        gtk::FileLauncher::new(Some(&file)).launch(
+            Some(&self.widgets.window),
+            gio::Cancellable::NONE,
+            move |opened| {
+                // Not every desktop has a program set up for it.
+                if opened.is_err() {
+                    app.toast(&format!("The log is at {}", path.display()));
+                }
+            },
+        );
+    }
+
+    /// Offered when something has gone wrong.
+    pub(super) fn show_log_button(&self, state: &State) {
+        let wire_failed = state.selected.as_ref().is_some_and(|selected| {
+            state
+                .snapshot
+                .routes
+                .iter()
+                .any(|(r, s)| r == selected && matches!(s, Status::Failed(_)))
+        });
+        let connection_failed = state.selected.is_none()
+            && matches!(
+                state.snapshot.connection,
+                Connection::Failed(_) | Connection::Reconnecting(_)
+            );
+        self.widgets
+            .bar
+            .open_log
+            .set_visible(log::path().is_some() && (wire_failed || connection_failed));
+    }
+
+    pub(super) fn show_capture_controls(&self, state: &State) {
+        let tapped = Self::tapped(state);
+        let video = tapped
+            .as_ref()
+            .is_some_and(|(route, _)| route.kind() == Kind::Video);
+        self.widgets.bar.screenshot.set_visible(video);
+        self.widgets.bar.record.set_visible(tapped.is_some());
+        let Some((_, tap)) = tapped else { return };
+        self.widgets
+            .bar
+            .record
+            .set_label(match (tap.recording().is_some(), video) {
+                (true, true) => "Stop recording",
+                (true, false) => "Stop log",
+                (false, true) => "Record",
+                (false, false) => "Log to file",
+            });
+    }
+
+    /// The device a preview would show: the picked card, if it is an input or
+    /// camera on this computer.
+    pub(super) fn previewable(state: &State) -> Option<&Outlet> {
+        match &state.picked {
+            Some(End::From(
+                outlet @ (Outlet::LocalInput(_) | Outlet::LocalVideo(VideoSource::Camera(_))),
+            )) => Some(outlet),
+            _ => None,
+        }
+    }
+
+    pub(super) fn toggle_preview(&self) {
+        let started = {
+            let mut state = self.state.borrow_mut();
+            if state.preview.take().is_some() {
+                None
+            } else {
+                match Self::previewable(&state) {
+                    Some(Outlet::LocalInput(input)) => {
+                        Some(Ok(Preview::Input(Listening::start(input.clone()))))
+                    }
+                    Some(Outlet::LocalVideo(VideoSource::Camera(capture))) => {
+                        Some(Watching::start(capture).map(Preview::Camera))
+                    }
+                    _ => None,
+                }
+            }
+        };
+        match started {
+            Some(Ok(preview)) => self.state.borrow_mut().preview = Some(preview),
+            Some(Err(e)) => self.toast(&e),
+            None => {}
+        }
+        self.refresh();
+    }
+
+    /// Moves the level meter, and notices a preview that has ended.
+    pub(super) fn update_preview(&self) {
+        let ended = match &self.state.borrow().preview {
+            Some(Preview::Input(listening)) => match listening.level() {
+                Ok(level) => {
+                    self.widgets.bar.level.set_value(level);
+                    return;
+                }
+                Err(why) => Err(why),
+            },
+            Some(Preview::Camera(watching)) => match watching.ended() {
+                Some(ended) => ended,
+                None => return,
+            },
+            None => return,
+        };
+        self.state.borrow_mut().preview = None;
+        // Closing the window is not worth a message.
+        if let Err(why) = ended {
+            self.toast(&format!("preview: {why}"));
+        }
+        self.refresh();
+    }
+
+    /// Shows the preview button for whatever can be previewed.
+    pub(super) fn show_preview_controls(&self, state: &State) {
+        let label = match (&state.preview, Self::previewable(state)) {
+            (Some(Preview::Input(_)), _) => Some("Stop meter"),
+            (Some(Preview::Camera(_)), _) => Some("Close preview"),
+            (None, Some(Outlet::LocalInput(_))) => Some("Show level"),
+            (None, Some(Outlet::LocalVideo(_))) => Some("Preview"),
+            _ => None,
+        };
+        self.widgets.bar.preview.set_visible(label.is_some());
+        self.widgets
+            .bar
+            .preview
+            .set_label(label.unwrap_or_default());
+        self.widgets
+            .bar
+            .level
+            .set_visible(matches!(state.preview, Some(Preview::Input(_))));
+    }
+
+    pub(super) fn companion_audio(&self) -> Option<Route> {
+        let state = self.state.borrow();
+        model::companion_audio(
+            state.selected.as_ref()?,
+            &state.snapshot,
+            &state.config.pipeline,
+        )
+    }
+
+    /// Shows the controls that apply to the selected wire.
+    pub(super) fn show_settings(&self, state: &State) {
+        let selected = state.selected.as_ref();
+        let kind = selected.map(Route::kind);
+        let video = kind == Some(Kind::Video);
+        let serial = kind == Some(Kind::Serial);
+        let audio = kind == Some(Kind::Audio);
+        self.widgets.bar.delay_box.set_visible(audio);
+        self.widgets.bar.quality.set_visible(video);
+        self.widgets.bar.mirror.set_visible(video);
+        self.widgets.bar.mute.set_visible(audio || video);
+        let (label, tooltip) = if video {
+            ("Hide picture", "Send black instead, and release the camera")
+        } else {
+            ("Mute", "Send silence, keeping the device in place")
+        };
+        self.widgets.bar.mute.set_label(Some(label));
+        self.widgets.bar.mute.set_tooltip_text(Some(tooltip));
+        self.widgets.bar.baud.set_visible(serial);
+        let offer = selected.and_then(|route| {
+            model::companion_audio(route, &state.snapshot, &state.config.pipeline)
+        });
+        self.widgets.bar.add_audio.set_visible(offer.is_some());
+        let restart = selected.and_then(|route| {
+            let (route, status) = state.snapshot.routes.iter().find(|(r, _)| r == route)?;
+            match status {
+                Status::Stopped if route.shows_in_window() => Some("Reopen window"),
+                Status::Failed(_) => Some("Retry now"),
+                _ => None,
+            }
+        });
+        self.widgets.bar.restart.set_visible(restart.is_some());
+        self.widgets
+            .bar
+            .restart
+            .set_label(restart.unwrap_or_default());
+        let Some(route) = selected else { return };
+        let settings = state.config.pipeline.settings(route);
+        self.widgets
+            .bar
+            .delay
+            .set_value(f64::from(settings.delay.ms()));
+        if let Some(position) = Quality::ALL.iter().position(|q| *q == settings.quality) {
+            self.widgets.bar.quality.set_selected(position as u32);
+        }
+        self.widgets.bar.mirror.set_active(settings.mirror);
+        self.widgets.bar.mute.set_active(settings.muted);
+        if let Some(position) = Baud::ALL.iter().position(|b| *b == settings.baud) {
+            self.widgets.bar.baud.set_selected(position as u32);
+        }
+    }
+}

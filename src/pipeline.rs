@@ -81,6 +81,15 @@ pub enum Inlet {
     RemoteClipboard,
 }
 
+/// What a wire carries. The order is the one devices are listed in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Kind {
+    Audio,
+    Video,
+    Serial,
+    Clipboard,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
     ToRemote,
@@ -195,6 +204,32 @@ impl Route {
             Self::ReceiveSerial { .. } => Inlet::LocalNewSerial,
             Self::ShareClipboard => Inlet::RemoteClipboard,
         }
+    }
+
+    pub fn kind(&self) -> Kind {
+        match self {
+            Self::Monitor { .. }
+            | Self::SendInput { .. }
+            | Self::ReceiveNewSpeaker { .. }
+            | Self::MirrorOutput { .. } => Kind::Audio,
+            Self::SendVideo { .. } | Self::ReceiveVideo { .. } => Kind::Video,
+            Self::SendSerial { .. } | Self::ReceiveSerial { .. } => Kind::Serial,
+            Self::ShareClipboard => Kind::Clipboard,
+        }
+    }
+
+    /// Whether the far end is a window the user can close.
+    pub fn shows_in_window(&self) -> bool {
+        matches!(
+            self,
+            Self::SendVideo {
+                target: VideoTarget::Window,
+                ..
+            } | Self::ReceiveVideo {
+                target: VideoTarget::Window,
+                ..
+            }
+        )
     }
 
     pub fn direction(&self) -> Direction {

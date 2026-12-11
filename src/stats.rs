@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use crate::pipeline::Route;
+use crate::pipeline::{Kind, Route};
 
 /// Running totals kept by a wire since it started.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -120,23 +120,12 @@ fn duration(time: Duration) -> String {
     }
 }
 
-fn is_video(route: &Route) -> bool {
-    matches!(route, Route::SendVideo { .. } | Route::ReceiveVideo { .. })
-}
-
-fn is_serial(route: &Route) -> bool {
-    matches!(
-        route,
-        Route::SendSerial { .. } | Route::ReceiveSerial { .. }
-    )
-}
-
 /// A few words to put on the wire itself.
 pub fn short(route: &Route, rates: &Rates) -> String {
-    if *route == Route::ShareClipboard {
+    if route.kind() == Kind::Clipboard {
         // For the clipboard, frames counts the things copied across.
         format!("{} copied", rates.totals.frames)
-    } else if is_video(route) {
+    } else if route.kind() == Kind::Video {
         format!(
             "{} · {:.0} fps",
             speed(rates.bits_per_second),
@@ -154,14 +143,14 @@ pub fn long(route: &Route, rates: &Rates) -> String {
     let speed = speed(rates.bits_per_second);
     let total = amount(rates.totals.bytes);
     let up = duration(rates.uptime);
-    if *route == Route::ShareClipboard {
+    if route.kind() == Kind::Clipboard {
         format!("{} copied · {total} · up {up}", rates.totals.frames)
-    } else if is_video(route) {
+    } else if route.kind() == Kind::Video {
         format!(
             "{speed} · {:.0} fps · {total} carried · up {up}",
             rates.frames_per_second
         )
-    } else if is_serial(route) {
+    } else if route.kind() == Kind::Serial {
         format!("{speed} · {total} from the device · up {up}")
     } else {
         format!(
