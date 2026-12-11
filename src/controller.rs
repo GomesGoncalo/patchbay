@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use crate::devices::{AudioInput, AudioOutput};
 use crate::domain::SshHost;
 use crate::engine::retry_delay;
+use crate::log;
 use crate::pipeline::{Direction, Pipeline, Route};
 use crate::relay::Status;
 use crate::serial::SerialDevice;
@@ -329,7 +330,12 @@ impl Drop for Controller {
 }
 
 fn run<C: Connector>(mut core: Core<C>, inbox: &Receiver<Command>, outbox: &Sender<Snapshot>) {
+    let mut logged = Snapshot::default();
     let mut publish = |snapshot: &Snapshot| {
+        for line in log::changes(&logged, snapshot) {
+            log::line(&line);
+        }
+        logged = snapshot.clone();
         let _ = outbox.send(snapshot.clone());
     };
     core.start_scans();

@@ -11,6 +11,7 @@ pub mod devices;
 pub mod domain;
 pub mod engine;
 pub mod live;
+pub mod log;
 pub mod pipeline;
 pub mod presets;
 pub mod preview;

@@ -75,6 +75,13 @@ and starts your wires as soon as it opens. Because that happens without the
 usual question, it asks once when you turn it on. If logging in needs a
 password, you are still prompted for it.
 
+## When something goes wrong
+
+lanaudio keeps a log in `~/.local/state/lanaudio/lanaudio.log`: connections,
+wires starting and failing, and everything the programs it runs complain about.
+It never contains what goes through a wire. **Open log** appears next to a failed
+wire.
+
 ## Stats
 
 Working wires carry a small label with their bitrate, plus the frame rate for

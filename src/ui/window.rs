@@ -22,6 +22,7 @@ use crate::config::{self, Config};
 use crate::controller::{Command, Connection, Controller, Inventory, Snapshot};
 use crate::domain::{SshHost, VideoSource, VideoTarget};
 use crate::live::SshConnector;
+use crate::log;
 use crate::pipeline::{Delay, Outlet, Pipeline, Route, Settings};
 use crate::presets::Presets;
 use crate::preview::{Listening, Watching};
@@ -90,6 +91,7 @@ struct Widgets {
     restart: gtk::Button,
     screenshot: gtk::Button,
     record: gtk::Button,
+    open_log: gtk::Button,
     level: gtk::LevelBar,
     preview: gtk::Button,
     remove: gtk::Button,
@@ -103,6 +105,7 @@ struct App {
 }
 
 pub fn run() -> ExitCode {
+    log::start();
     let app = adw::Application::builder()
         .application_id("io.github.lanaudio")
         .build();
@@ -250,6 +253,9 @@ impl App {
         let record = gtk::Button::new();
         record.set_visible(false);
         footer.append(&record);
+        let open_log = gtk::Button::with_label("Open log");
+        open_log.set_visible(false);
+        footer.append(&open_log);
         let level = gtk::LevelBar::new();
         level.set_width_request(160);
         level.set_valign(gtk::Align::Center);
@@ -341,6 +347,7 @@ impl App {
                 restart,
                 screenshot,
                 record,
+                open_log,
                 level,
                 preview,
                 remove,
@@ -428,6 +435,11 @@ impl App {
                 app.send(Command::Restart(route));
             }
         });
+
+        let app = self.clone();
+        self.widgets
+            .open_log
+            .connect_clicked(move |_| app.open_log());
 
         let app = self.clone();
         self.widgets
@@ -683,6 +695,41 @@ impl App {
                 app.toast(&format!("Saved {}", saved.display()));
             }
         });
+    }
+
+    fn open_log(&self) {
+        let Some(path) = log::path() else { return };
+        let file = gio::File::for_path(path);
+        let app = self.clone();
+        gtk::FileLauncher::new(Some(&file)).launch(
+            Some(&self.widgets.window),
+            gio::Cancellable::NONE,
+            move |opened| {
+                // Not every desktop has a program set up for it.
+                if opened.is_err() {
+                    app.toast(&format!("The log is at {}", path.display()));
+                }
+            },
+        );
+    }
+
+    /// Offered when something has gone wrong.
+    fn show_log_button(&self, state: &State) {
+        let wire_failed = state.selected.as_ref().is_some_and(|selected| {
+            state
+                .snapshot
+                .routes
+                .iter()
+                .any(|(r, s)| r == selected && matches!(s, Status::Failed(_)))
+        });
+        let connection_failed = state.selected.is_none()
+            && matches!(
+                state.snapshot.connection,
+                Connection::Failed(_) | Connection::Reconnecting(_)
+            );
+        self.widgets
+            .open_log
+            .set_visible(log::path().is_some() && (wire_failed || connection_failed));
     }
 
     fn show_capture_controls(&self, state: &State) {
@@ -1195,6 +1242,7 @@ impl App {
             .set_visible(state.selected.is_none() && state.picked.is_none());
         self.show_settings(&state);
         self.show_capture_controls(&state);
+        self.show_log_button(&state);
         self.show_preview_controls(&state);
         let info = match (&state.selected, connection) {
             (Some(route), _) => {

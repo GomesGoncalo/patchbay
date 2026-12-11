@@ -154,7 +154,7 @@ impl<W: Write> Write for Timestamped<W> {
     }
 }
 
-fn now(format: &str) -> String {
+pub(crate) fn now(format: &str) -> String {
     glib::DateTime::now_local()
         .and_then(|time| time.format(format))
         .map(|text| text.to_string())

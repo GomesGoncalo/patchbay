@@ -7,11 +7,15 @@ use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::log;
+
 /// The last thing a process said on standard error.
 type LastLine = Arc<Mutex<String>>;
 
-/// Remembers the last line that `consume` does not claim for itself.
+/// Remembers the last line that `consume` does not claim for itself, and logs
+/// each of them under `name`.
 fn follow(
+    name: String,
     stderr: Option<impl Read + Send + 'static>,
     mut consume: impl FnMut(&str) -> bool + Send + 'static,
 ) -> LastLine {
@@ -21,6 +25,7 @@ fn follow(
         thread::spawn(move || {
             for line in BufReader::new(stderr).lines().map_while(Result::ok) {
                 if !consume(&line) {
+                    log::line(&format!("{name}: {line}"));
                     *last.lock().unwrap_or_else(PoisonError::into_inner) = line;
                 }
             }
@@ -100,8 +105,9 @@ impl Process {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("cannot start {program}: {e}"))?;
+        let name = format!("{program}[{}]", child.id());
         Ok(Self {
-            said: follow(child.stderr.take(), consume),
+            said: follow(name, child.stderr.take(), consume),
             child: RefCell::new(child),
         })
     }
