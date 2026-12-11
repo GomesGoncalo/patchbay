@@ -8,28 +8,26 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use lanaudio::domain::VideoNode;
+use lanaudio::relay::Status;
 use lanaudio::server::SessionId;
 use lanaudio::video::pipeline::{Quality, VideoPipe, decode_args, encode_args};
 
-/// The arguments from `-an` on, which do the encoding, without the camera input.
-fn encoder() -> Command {
-    let args = encode_args(
-        lanaudio::domain::VideoNode(0),
-        false,
-        Quality::Low,
-        SessionId(1),
-    );
+/// The real encoder's settings applied to `seconds` of a test pattern.
+fn encoder(seconds: u32, pace: &[&str]) -> Command {
+    let args = encode_args(VideoNode(0), false, Quality::Low, SessionId(1));
     let output_options = args.iter().position(|a| a == "-an").unwrap();
     let mut command = Command::new("ffmpeg");
-    command.args(["-hide_banner", "-loglevel", "error", "-f", "lavfi"]);
-    command.args(["-i", "testsrc=size=640x480:rate=30:duration=2"]);
+    command.args(["-hide_banner", "-loglevel", "error"]);
+    command.args(pace).args(["-f", "lavfi", "-i"]);
+    command.arg(format!("testsrc=size=640x480:rate=30:duration={seconds}"));
     command.args(&args[output_options..]);
     command
 }
 
 /// The real decoder, with its virtual camera swapped for a list of frames.
 fn decoder(frames: &Path) -> Command {
-    let mut args = decode_args(lanaudio::domain::VideoNode(0), SessionId(1));
+    let mut args = decode_args(VideoNode(0), SessionId(1));
     args.truncate(args.len() - 3);
     let mut command = Command::new("ffmpeg");
     command.args(args).args(["-f", "framemd5"]).arg(frames);
@@ -48,7 +46,7 @@ fn count(frames: &Path) -> usize {
 #[ignore = "needs ffmpeg"]
 fn frames_from_the_encoder_come_out_of_the_decoder() {
     let frames = std::env::temp_dir().join(format!("lanaudio-frames-{}", std::process::id()));
-    let _pipe = VideoPipe::start(encoder(), decoder(&frames)).unwrap();
+    let _pipe = VideoPipe::start(encoder(2, &[]), decoder(&frames)).unwrap();
     // Two seconds at 30 fps is 60 frames. Up to a second is deliberately thrown
     // away while probing, so that live video does not start out delayed.
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -58,4 +56,32 @@ fn frames_from_the_encoder_come_out_of_the_decoder() {
     let decoded = count(&frames);
     let _ = std::fs::remove_file(&frames);
     assert!(decoded >= 25, "only {decoded} frames");
+}
+
+/// Set `LANAUDIO_TEST_LOOPBACK=/dev/videoN` to an unused v4l2loopback device.
+#[test]
+#[ignore = "needs a v4l2loopback device"]
+fn video_can_be_read_back_from_a_virtual_camera() {
+    let node: VideoNode = std::env::var("LANAUDIO_TEST_LOOPBACK")
+        .unwrap()
+        .parse()
+        .unwrap();
+    // `-re` runs the pattern at real speed so there is time to look at it.
+    let source = encoder(15, &["-re"]);
+    let mut sink = Command::new("ffmpeg");
+    sink.args(decode_args(node, SessionId(1)));
+    let pipe = VideoPipe::start(source, sink).unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+    let status = pipe.status();
+
+    let frame = Command::new("timeout")
+        .args(["10", "ffmpeg", "-hide_banner", "-loglevel", "error"])
+        .args(["-f", "v4l2", "-i", &node.to_string()])
+        .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "-"])
+        .output()
+        .unwrap();
+
+    assert_eq!(status, Status::Running);
+    assert_eq!(frame.stdout.len(), 640 * 480, "{:?}", frame.stderr);
+    assert!(frame.stdout.iter().any(|&p| p > 128), "frame is black");
 }
