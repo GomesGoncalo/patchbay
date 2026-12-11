@@ -586,8 +586,14 @@ mod tests {
         assert_eq!(Margin::from_ms(Margin::MAX_MS + 1), Err(MarginTooLong));
         assert!(Backlog::from_ms(Backlog::MIN_MS).is_ok());
         assert!(Backlog::from_ms(Backlog::MAX_MS).is_ok());
-        assert_eq!(Backlog::from_ms(Backlog::MIN_MS - 1), Err(BacklogOutOfRange));
-        assert_eq!(Backlog::from_ms(Backlog::MAX_MS + 1), Err(BacklogOutOfRange));
+        assert_eq!(
+            Backlog::from_ms(Backlog::MIN_MS - 1),
+            Err(BacklogOutOfRange)
+        );
+        assert_eq!(
+            Backlog::from_ms(Backlog::MAX_MS + 1),
+            Err(BacklogOutOfRange)
+        );
     }
 
     #[test]

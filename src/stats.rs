@@ -16,6 +16,15 @@ pub struct Counters {
     pub queued_ms: u64,
     /// Audio thrown away to stop delay from building up.
     pub dropped_ms: u64,
+    /// Audio held back before playing resumes after running dry: the buffer
+    /// parameter in use now, which an adaptive wire changes as it learns.
+    pub margin_ms: u32,
+    /// Audio allowed to queue behind the delay and margin before it is dropped.
+    pub backlog_ms: u32,
+    /// Times playback ran dry because audio came late.
+    pub underruns: u64,
+    /// Whether the wire chooses its own margin.
+    pub adaptive: bool,
 }
 
 /// What a wire is doing now.

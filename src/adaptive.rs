@@ -122,7 +122,11 @@ mod tests {
         jitter.calm(at(start, 10_000));
         assert_eq!(jitter.margin_ms(), START_MS - SHRINK_MS);
         jitter.calm(at(start, 10_001));
-        assert_eq!(jitter.margin_ms(), START_MS - SHRINK_MS, "one step at a time");
+        assert_eq!(
+            jitter.margin_ms(),
+            START_MS - SHRINK_MS,
+            "one step at a time"
+        );
         for step in 2..20 {
             jitter.calm(at(start, step * 10_000));
         }
