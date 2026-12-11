@@ -31,6 +31,12 @@ pub trait Running {
     fn set_volume(&self, _volume: Volume) -> bool {
         false
     }
+
+    /// Tries again after failing, keeping what was created. False if it has to
+    /// be stopped and started afresh.
+    fn retry(&mut self, _settings: Settings) -> bool {
+        false
+    }
 }
 
 impl Backend for Audio {
@@ -141,9 +147,15 @@ impl<B: Backend> Engine<B> {
                 Status::Failed(why) => {
                     let since = *active.failed_since.get_or_insert(now);
                     if now.saturating_duration_since(since) >= retry_delay(active.attempts) {
-                        // Stop the old one first: devices can be exclusive.
-                        active.running = Err(why);
-                        active.running = self.backend.start(&active.route, active.settings);
+                        let retried = active
+                            .running
+                            .as_mut()
+                            .is_ok_and(|running| running.retry(active.settings));
+                        if !retried {
+                            // Stop the old one first: devices can be exclusive.
+                            active.running = Err(why);
+                            active.running = self.backend.start(&active.route, active.settings);
+                        }
                         active.failed_since = None;
                         active.attempts += 1;
                     }

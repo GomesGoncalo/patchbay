@@ -98,6 +98,13 @@ impl Running for Carrier {
             Self::Video(_) | Self::Serial(_) | Self::Clipboard(_) => false,
         }
     }
+
+    fn retry(&mut self, settings: Settings) -> bool {
+        match self {
+            Self::Audio(route) => route.retry(settings),
+            Self::Video(_) | Self::Serial(_) | Self::Clipboard(_) => false,
+        }
+    }
 }
 
 impl Backend for Media {

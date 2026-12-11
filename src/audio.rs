@@ -5,7 +5,7 @@ use crate::domain::{SinkName, SourceName};
 use crate::engine::Running;
 use crate::pipeline::{Route, Settings, Volume};
 use crate::pulse::{PulsePlayer, PulseRecorder};
-use crate::relay::{Relay, Status, Timing};
+use crate::relay::{Relay, Stage, Status, Timing};
 use crate::server::{self, AudioServer, Label, SessionId, VirtualMic, VirtualSpeaker};
 use crate::stats::Counters;
 
@@ -15,7 +15,53 @@ enum Created {
     Nothing,
 }
 
+impl Created {
+    /// Whether the virtual device is worth keeping after the stream at `failed`
+    /// broke: it is if the trouble is with the real device at the other end.
+    fn survives(&self, failed: Stage) -> bool {
+        match self {
+            Self::Mic(_) => failed == Stage::Recording,
+            Self::Speaker(_) => failed == Stage::Playback,
+            Self::Nothing => false,
+        }
+    }
+}
+
+/// The two streams a wire joins.
+#[derive(Debug, Clone)]
+struct Ends {
+    from: (AudioServer, SourceName),
+    into: (AudioServer, SinkName),
+}
+
+impl Ends {
+    fn new(from: (&AudioServer, SourceName), into: (&AudioServer, SinkName)) -> Self {
+        Self {
+            from: (from.0.clone(), from.1),
+            into: (into.0.clone(), into.1),
+        }
+    }
+
+    /// Records from one and plays into the other.
+    fn relay(&self, settings: Settings) -> Relay {
+        let (from_server, source) = self.from.clone();
+        let (into_server, sink) = self.into.clone();
+        let relay = Relay::start(
+            Timing {
+                delay_ms: settings.delay.ms(),
+                ..Timing::default()
+            },
+            move || PulseRecorder::open(&from_server, &source),
+            move || PulsePlayer::open(&into_server, &sink),
+        );
+        relay.set_muted(settings.muted);
+        relay.set_volume(settings.volume);
+        relay
+    }
+}
+
 pub struct AudioRoute {
+    ends: Ends,
     relay: Relay,
     remote: AudioServer,
     created: Created,
@@ -38,6 +84,19 @@ impl Running for AudioRoute {
     fn set_volume(&self, volume: Volume) -> bool {
         self.relay.set_volume(volume);
         true
+    }
+
+    /// Reconnects the streams while the virtual device stays, so programs
+    /// using it do not switch to another one.
+    fn retry(&mut self, settings: Settings) -> bool {
+        let keep = self
+            .relay
+            .failed_stage()
+            .is_some_and(|stage| self.created.survives(stage));
+        if keep {
+            self.relay = self.ends.relay(settings);
+        }
+        keep
     }
 }
 
@@ -76,34 +135,12 @@ impl Audio {
         self.next_index
     }
 
-    /// Records `source` on one server and plays it into `sink` on another.
-    fn relay(
-        from: (&AudioServer, SourceName),
-        into: (&AudioServer, SinkName),
-        settings: Settings,
-    ) -> Relay {
-        let (from_server, source) = (from.0.clone(), from.1);
-        let (into_server, sink) = (into.0.clone(), into.1);
-        Relay::start(
-            Timing {
-                delay_ms: settings.delay.ms(),
-                ..Timing::default()
-            },
-            move || PulseRecorder::open(&from_server, &source),
-            move || PulsePlayer::open(&into_server, &sink),
-        )
-    }
-
     /// Fails for video routes, which this does not handle.
     pub fn start(&mut self, route: &Route, settings: Settings) -> Result<AudioRoute, String> {
-        let (relay, created) = match route {
+        let (ends, created) = match route {
             Route::Monitor { input, play_on } => {
-                let relay = Self::relay(
-                    (&self.local, input.clone()),
-                    (&self.local, play_on.clone()),
-                    settings,
-                );
-                (relay, Created::Nothing)
+                let ends = Ends::new((&self.local, input.clone()), (&self.local, play_on.clone()));
+                (ends, Created::Nothing)
             }
             Route::SendInput { input } => {
                 let label = server::list_inputs(&self.local)
@@ -116,12 +153,11 @@ impl Audio {
                 let mic =
                     server::create_mic(&self.remote, self.session, index, &Label::new(&label))
                         .map_err(|e| e.to_string())?;
-                let relay = Self::relay(
+                let ends = Ends::new(
                     (&self.local, input.clone()),
                     (&self.remote, mic.feed.clone()),
-                    settings,
                 );
-                (relay, Created::Mic(mic))
+                (ends, Created::Mic(mic))
             }
             Route::ReceiveNewSpeaker { play_on } => {
                 let label = server::list_outputs(&self.local)
@@ -134,12 +170,11 @@ impl Audio {
                 let speaker =
                     server::create_speaker(&self.remote, self.session, index, &Label::new(&label))
                         .map_err(|e| e.to_string())?;
-                let relay = Self::relay(
+                let ends = Ends::new(
                     (&self.remote, speaker.monitor.clone()),
                     (&self.local, play_on.clone()),
-                    settings,
                 );
-                (relay, Created::Speaker(speaker))
+                (ends, Created::Speaker(speaker))
             }
             Route::MirrorOutput { remote, play_on } => {
                 let monitor = server::list_outputs(&self.remote)
@@ -148,12 +183,8 @@ impl Audio {
                     .find(|device| device.name == *remote)
                     .ok_or_else(|| format!("{remote} is not there any more"))?
                     .monitor;
-                let relay = Self::relay(
-                    (&self.remote, monitor),
-                    (&self.local, play_on.clone()),
-                    settings,
-                );
-                (relay, Created::Nothing)
+                let ends = Ends::new((&self.remote, monitor), (&self.local, play_on.clone()));
+                (ends, Created::Nothing)
             }
             Route::SendVideo { .. }
             | Route::ReceiveVideo { .. }
@@ -163,10 +194,9 @@ impl Audio {
                 return Err("not an audio route".into());
             }
         };
-        relay.set_muted(settings.muted);
-        relay.set_volume(settings.volume);
         Ok(AudioRoute {
-            relay,
+            relay: ends.relay(settings),
+            ends,
             remote: self.remote.clone(),
             created,
         })

@@ -12,7 +12,7 @@ use lanaudio::pipeline::{Pipeline, Route};
 use lanaudio::preview::Listening;
 use lanaudio::pulse::{PulsePlayer, PulseRecorder};
 use lanaudio::relay::{Player, Recorder, Relay, Status, Timing};
-use lanaudio::server::{self, AudioServer, Label, SessionId};
+use lanaudio::server::{self, AudioServer, Label, Pactl, SessionId};
 
 /// A square wave, loud enough to tell apart from silence.
 fn tone() -> Vec<u8> {
@@ -189,4 +189,81 @@ fn a_stream_fails_when_its_device_goes_away() {
         PulsePlayer::open(&server, &sink).is_err(),
         "opened a different output instead"
     );
+}
+
+/// An input that can be unplugged and plugged back in.
+fn plug_in(server: &AudioServer, master: &str, name: &str) -> String {
+    let module = server
+        .run(&[
+            "load-module",
+            "module-remap-source",
+            &format!("master={master}"),
+            &format!("source_name={name}"),
+        ])
+        .unwrap();
+    module.trim().to_owned()
+}
+
+fn modules_tagged(server: &AudioServer, tag: &str) -> Vec<String> {
+    let listing = server.run(&["list", "short", "modules"]).unwrap();
+    listing
+        .lines()
+        .filter(|line| line.contains(tag))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn wait_for_status(engine: &Engine<Audio>, wanted: impl Fn(&Status) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !wanted(&engine.statuses()[0].1) {
+        assert!(Instant::now() < deadline, "{:?}", engine.statuses());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Programs on the other computer would otherwise switch to another microphone.
+#[test]
+#[ignore = "needs an audio server"]
+fn a_virtual_mic_stays_while_its_input_is_unplugged() {
+    let server = AudioServer::Local;
+    let session = SessionId(std::process::id().wrapping_add(4));
+    let upstream = SessionId(std::process::id().wrapping_add(5));
+    let speaker = server::create_speaker(&server, upstream, 0, &Label::new("source")).unwrap();
+    let name = format!("replug_test_{}", std::process::id());
+    let module = plug_in(&server, speaker.monitor.as_str(), &name);
+    let mut pipeline = Pipeline::default();
+    pipeline
+        .add(Route::SendInput {
+            input: name.parse().unwrap(),
+        })
+        .unwrap();
+    let mut engine = Engine::new(Audio::new(server.clone(), server.clone(), session));
+    engine.apply(&pipeline);
+    wait_for_status(&engine, |s| *s == Status::Running);
+    let created = modules_tagged(&server, &session.tag());
+    let mut now = Instant::now();
+    let mut retry = |engine: &mut Engine<Audio>| {
+        engine.retry_failed(now);
+        now += Duration::from_secs(120);
+        engine.retry_failed(now);
+    };
+
+    server.run(&["unload-module", &module]).unwrap();
+    wait_for_status(&engine, |s| matches!(s, Status::Failed(_)));
+    retry(&mut engine);
+    wait_for_status(&engine, |s| matches!(s, Status::Failed(_)));
+    let while_unplugged = modules_tagged(&server, &session.tag());
+
+    let module = plug_in(&server, speaker.monitor.as_str(), &name);
+    retry(&mut engine);
+    wait_for_status(&engine, |s| *s == Status::Running);
+    let after = modules_tagged(&server, &session.tag());
+
+    drop(engine);
+    server.run(&["unload-module", &module]).unwrap();
+    speaker.remove(&server).unwrap();
+
+    assert_eq!(created.len(), 2);
+    assert_eq!(while_unplugged, created);
+    assert_eq!(after, created);
 }

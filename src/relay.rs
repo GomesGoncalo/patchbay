@@ -50,9 +50,18 @@ pub enum Status {
     Stopped,
 }
 
+/// One of the two streams a relay joins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    Recording,
+    Playback,
+}
+
 struct State {
     buffer: LatencyBuffer,
     status: Status,
+    /// Which stream made it fail.
+    failed_stage: Option<Stage>,
     played_bytes: u64,
 }
 
@@ -78,12 +87,17 @@ impl Shared {
     }
 
     /// The first outcome wins, so stopping does not hide an earlier failure.
-    fn finish(&self, outcome: Status) {
+    fn finish(&self, outcome: Status, failed_stage: Option<Stage>) {
         let mut state = self.lock();
         if !state.finished() {
             state.status = outcome;
+            state.failed_stage = failed_stage;
         }
         self.changed.notify_all();
+    }
+
+    fn fail(&self, stage: Stage, why: String) {
+        self.finish(Status::Failed(why), Some(stage));
     }
 }
 
@@ -111,6 +125,7 @@ impl Relay {
             state: Mutex::new(State {
                 buffer: LatencyBuffer::new(capacity),
                 status: Status::Starting,
+                failed_stage: None,
                 played_bytes: 0,
             }),
             changed: Condvar::new(),
@@ -121,13 +136,13 @@ impl Relay {
         let recording = Arc::clone(&shared);
         thread::spawn(move || {
             if let Err(e) = open_recorder().and_then(|r| record(&recording, r)) {
-                recording.finish(Status::Failed(format!("recording: {e}")));
+                recording.fail(Stage::Recording, format!("recording: {e}"));
             }
         });
         let playing = Arc::clone(&shared);
         thread::spawn(move || {
             if let Err(e) = open_player().and_then(|p| play(&playing, p, delay)) {
-                playing.finish(Status::Failed(format!("playback: {e}")));
+                playing.fail(Stage::Playback, format!("playback: {e}"));
             }
         });
 
@@ -136,6 +151,11 @@ impl Relay {
 
     pub fn status(&self) -> Status {
         self.shared.lock().status.clone()
+    }
+
+    /// Which stream made it fail, if it has.
+    pub fn failed_stage(&self) -> Option<Stage> {
+        self.shared.lock().failed_stage
     }
 
     pub fn counters(&self) -> Counters {
@@ -163,7 +183,7 @@ impl Relay {
 
     /// Does not wait for the threads: one may be blocked on a dead connection.
     pub fn stop(&self) {
-        self.shared.finish(Status::Stopped);
+        self.shared.finish(Status::Stopped, None);
     }
 }
 
@@ -342,6 +362,7 @@ mod tests {
         );
         let status = wait_for(&relay, |s| matches!(s, Status::Failed(_)));
         assert_eq!(status, Status::Failed("recording: unplugged".into()));
+        assert_eq!(relay.failed_stage(), Some(Stage::Recording));
     }
 
     #[test]
@@ -351,6 +372,7 @@ mod tests {
         });
         let status = wait_for(&relay, |s| matches!(s, Status::Failed(_)));
         assert_eq!(status, Status::Failed("playback: no such device".into()));
+        assert_eq!(relay.failed_stage(), Some(Stage::Playback));
     }
 
     #[test]
