@@ -129,7 +129,8 @@ impl Config {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
         }
-        let temporary = path.with_extension("tmp");
+        let mut temporary = path.as_os_str().to_owned();
+        temporary.push(".part");
         fs::write(&temporary, self.to_json()?)?;
         fs::rename(temporary, path)?;
         Ok(())
