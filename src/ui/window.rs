@@ -768,7 +768,7 @@ impl App {
             (&self.widgets.here_hint, Side::Here),
             (&self.widgets.there_hint, Side::There),
         ] {
-            let hint = model::hint(side, &state.snapshot);
+            let hint = model::hint(side, &state.snapshot, &state.config.pipeline);
             label.set_visible(hint.is_some());
             label.set_label(hint.as_deref().unwrap_or_default());
         }

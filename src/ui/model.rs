@@ -233,19 +233,40 @@ pub fn ports(side: Side, snapshot: &Snapshot, pipeline: &Pipeline) -> Vec<Port> 
     ports
 }
 
-/// How to get a virtual camera on this computer. Loading it needs root, which
-/// is left to the user.
+/// How to add a virtual camera. It needs root, which is left to the user.
+fn add_camera_command(number: usize) -> String {
+    format!("sudo v4l2loopback-ctl add -x 1 -n \"lanaudio {number}\"")
+}
+
+/// The same when the kernel module is not loaded yet.
 pub const LOAD_LOOPBACK: &str = "sudo modprobe v4l2loopback exclusive_caps=1 card_label=lanaudio";
 
-/// Advice for a column that cannot receive video yet.
-pub fn hint(side: Side, snapshot: &Snapshot) -> Option<String> {
+/// Advice for a column that has no virtual camera free to receive video. Each
+/// one takes a single wire, so two sources need two cameras.
+pub fn hint(side: Side, snapshot: &Snapshot, pipeline: &Pipeline) -> Option<String> {
     let (inventory, place) = match side {
         Side::Here => (&snapshot.local, "here"),
         Side::There if snapshot.connection == Connection::Connected => (&snapshot.remote, "there"),
         Side::There => return None,
     };
-    inventory.video.loopbacks.is_empty().then(|| {
-        format!("To receive video {place}, load a virtual camera {place}:\n{LOAD_LOOPBACK}")
+    let cameras = &inventory.video.loopbacks;
+    if cameras.is_empty() {
+        return Some(format!(
+            "To receive video {place}, load a virtual camera {place}:\n{LOAD_LOOPBACK}"
+        ));
+    }
+    let fed = |node| {
+        let inlet = match side {
+            Side::Here => Inlet::LocalLoopback(node),
+            Side::There => Inlet::RemoteLoopback(node),
+        };
+        pipeline.routes().iter().any(|r| r.inlet() == inlet)
+    };
+    cameras.iter().all(|camera| fed(camera.node)).then(|| {
+        format!(
+            "Every virtual camera {place} is in use. For another video source, add one {place}:\n{}",
+            add_camera_command(cameras.len() + 1)
+        )
     })
 }
 
@@ -383,10 +404,33 @@ mod tests {
 
     #[test]
     fn missing_virtual_camera_comes_with_the_command_to_load_one() {
-        let hint_here = hint(Side::Here, &Snapshot::default()).unwrap();
-        assert!(hint_here.contains(LOAD_LOOPBACK));
+        let here = hint(Side::Here, &Snapshot::default(), &Pipeline::default()).unwrap();
+        assert!(here.contains(LOAD_LOOPBACK));
         // Nothing is known about the other computer until connected.
-        assert_eq!(hint(Side::There, &Snapshot::default()), None);
+        let there = hint(Side::There, &Snapshot::default(), &Pipeline::default());
+        assert_eq!(there, None);
+    }
+
+    #[test]
+    fn two_sources_go_to_two_virtual_cameras() {
+        let mut snapshot = Snapshot {
+            connection: Connection::Connected,
+            ..Snapshot::default()
+        };
+        snapshot.remote.video = crate::video::devices::parse(
+            "video4\t0\tloopback\tno\tcamera\nvideo5\t0\tloopback\tno\tstb\n",
+        );
+        let wire = |capture, loopback| Route::SendVideo {
+            capture: VideoNode(capture),
+            loopback: VideoNode(loopback),
+        };
+        let mut pipeline = Pipeline::default();
+        pipeline.add(wire(0, 4)).unwrap();
+        // One camera is still free, so there is nothing to advise.
+        assert_eq!(hint(Side::There, &snapshot, &pipeline), None);
+        pipeline.add(wire(2, 5)).unwrap();
+        let full = hint(Side::There, &snapshot, &pipeline).unwrap();
+        assert!(full.contains("v4l2loopback-ctl add -x 1 -n \"lanaudio 3\""));
     }
 
     #[test]
