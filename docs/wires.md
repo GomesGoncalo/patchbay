@@ -1,0 +1,92 @@
+# Wires
+
+What a wire is, and how running wires are kept alive. Part of the [architecture overview](architecture.md).
+
+## What a wire is
+
+A wire joins an **Outlet** (where data starts) to an **Inlet** (where it ends).
+`Route::connect` is the only way to build a `Route`, so a wire between
+incompatible ends cannot exist; the UI uses the same function to light up only
+compatible ends.
+
+```mermaid
+flowchart LR
+    subgraph outlets["Outlets"]
+        LocalInput
+        RemoteNewSpeaker
+        RemoteOutput
+        LocalVideo
+        RemoteVideo
+        LocalSerial
+        RemoteSerial
+        LocalClipboard
+    end
+    subgraph routes["Routes"]
+        Monitor
+        SendInput
+        ReceiveNewSpeaker
+        MirrorOutput
+        SendVideo
+        ReceiveVideo
+        SendSerial
+        ReceiveSerial
+        ShareClipboard
+    end
+    subgraph inlets["Inlets"]
+        LocalOutput
+        RemoteNewMic
+        RemoteView
+        LocalView
+        RemoteNewSerial
+        LocalNewSerial
+        RemoteClipboard
+    end
+
+    LocalInput --> Monitor --> LocalOutput
+    LocalInput --> SendInput --> RemoteNewMic
+    RemoteNewSpeaker --> ReceiveNewSpeaker --> LocalOutput
+    RemoteOutput --> MirrorOutput --> LocalOutput
+    LocalVideo --> SendVideo --> RemoteView
+    RemoteVideo --> ReceiveVideo --> LocalView
+    LocalSerial --> SendSerial --> RemoteNewSerial
+    RemoteSerial --> ReceiveSerial --> LocalNewSerial
+    LocalClipboard --> ShareClipboard --> RemoteClipboard
+```
+
+Each route also has `Settings` (delay, quality, mirror, mute, volume, baud). The
+types parse their input at construction (`Delay`, `Volume`, `Baud`, `SshHost`,
+`CapturePath`, ...), so code deeper in never re-validates.
+
+## Keeping wires alive
+
+The engine owns the retry policy. It is generic over a `Backend` (starts a
+route) and `Running` (a started route), which is also how it is tested with
+fakes.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Starting: Backend::start
+    Starting --> Running
+    Starting --> Failed
+    Running --> Failed: device unplugged,<br/>process exited,<br/>no frames for 10 s
+    Failed --> Running: retry
+    Running --> Stopped: route removed
+    Failed --> Stopped: route removed
+    Stopped --> [*]
+```
+
+```mermaid
+flowchart TD
+    tick["Engine::retry_failed(now)"] --> status{"status?"}
+    status -->|Running| reset["reset failed_since and attempts"]
+    status -->|Failed| waited{"failed for at least<br/>retry_delay(attempts)?<br/>3 s, 10 s, 30 s, then 60 s"}
+    waited -->|no| wait["leave it"]
+    waited -->|yes| inplace{"Running::retry<br/>possible?"}
+    inplace -->|"yes (audio: the virtual<br/>mic/speaker survives)"| done["attempts += 1"]
+    inplace -->|no| restart["drop the old one first<br/>(devices can be exclusive),<br/>then Backend::start again"]
+    restart --> done
+```
+
+Audio streams are pinned to their device (`PA_STREAM_DONT_MOVE`), so unplugging a
+device fails the wire instead of silently switching to another one. See
+[decision 1](decisions/0001-pin-audio-streams-to-their-device.md).

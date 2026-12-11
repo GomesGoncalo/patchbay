@@ -206,7 +206,7 @@ flashing boards that rely on auto-reset will not work.
 ## How it works
 
 One SSH connection carries everything, so no ports are opened. For diagrams of
-the parts, the connection steps, retries and cleanup, see
+the parts, the connection steps, retries and cleanup, start with
 [docs/architecture.md](docs/architecture.md).
 
 - **Audio:** the other computer's PulseAudio socket is forwarded here, and

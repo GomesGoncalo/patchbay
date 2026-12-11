@@ -1,0 +1,74 @@
+# How each kind of wire carries data
+
+The data path of audio, video, serial and the clipboard. Part of the [architecture overview](architecture.md).
+
+`live.rs`'s `Media` backend hands each route to the right carrier, which becomes
+a `Carrier` variant (`Audio`, `Video`, `Serial`, `Clipboard`).
+
+## Audio
+
+Audio is the only kind patchbay handles itself, sample by sample, through
+libpulse. The other computer's PulseAudio socket is forwarded over SSH, so
+patchbay talks to it like a local client.
+
+```mermaid
+flowchart LR
+    rec["Recorder<br/>local: platform AudioHost<br/>remote: PulseRecorder via<br/>forwarded socket"]
+    buf[("LatencyBuffer<br/>about 80 ms max;<br/>drops the oldest")]
+    play["Player<br/>local: platform AudioHost<br/>remote: PulsePlayer via<br/>forwarded socket"]
+    rec -- "record thread<br/>10 ms chunks" --> buf -- "play thread<br/>mute, volume, delay applied" --> play
+```
+
+Recording and playback run on separate threads. If playback stalls (a network
+hiccup), old audio is dropped instead of queued, so delay never builds up.
+
+For a new virtual microphone or speaker, `pactl` creates the device on the other
+computer first, and it is removed when the wire stops. When a wire fails because
+the *real* device at the far end went away, the virtual device is kept, silent,
+so a meeting program does not switch to a different microphone.
+
+## Video
+
+Two `ffmpeg` processes joined by a pipe. Whichever one belongs on the other
+computer is started through `ssh`, so the video bytes ride the same connection
+as MPEG-TS on a pipe.
+
+```mermaid
+flowchart LR
+    src["Camera, capture card<br/>or screen"] --> enc["ffmpeg encoder<br/>low-latency H.264 → MPEG-TS<br/>on stdout"]
+    enc -- "stdout → stdin<br/>(over ssh when crossing)" --> tap{{"Tap<br/>screenshots and clips"}}
+    tap --> dec["ffmpeg decoder<br/>(or ffplay for a window)"]
+    dec --> dst["v4l2loopback<br/>virtual camera<br/>or a window"]
+    prog["ffmpeg progress<br/>on stderr"] -. "frames, bitrate;<br/>silence for 10 s = failed" .-> enc
+```
+
+- `SendVideo` encodes here and decodes there; `ReceiveVideo` is the reverse.
+- Muting swaps the encoder for a blank picture and lets go of the camera.
+- Screens are captured by `wf-recorder` (wlroots), GStreamer through PipeWire
+  (GNOME) or `xrandr` and X11 grab; see `src/linux/screen/`.
+
+## Serial
+
+A small script on each side joins the real port to a pseudo-terminal, and bytes
+flow both ways through the SSH pipe.
+
+```mermaid
+flowchart LR
+    port["Real serial port<br/>/dev/serial/by-id/…"] <--> s1["bridge script<br/>(baud set on the wire)"]
+    s1 <-- "stdin / stdout<br/>(over ssh when crossing)" --> tap{{"Tap<br/>timestamped log"}}
+    tap <--> s2["bridge script<br/>makes a pseudo-terminal"]
+    s2 <--> vport["Virtual port<br/>$XDG_RUNTIME_DIR/patchbay-name"]
+```
+
+## Clipboard
+
+One script per side watches the clipboard (`wl-paste` or `xclip`) and sets it.
+patchbay relays what one sees to the other, with echo suppression so a pasted
+value does not bounce back.
+
+```mermaid
+flowchart LR
+    c1["clipboard here"] <--> h["script here<br/>report changes / set"]
+    h <-- "lines<br/>(over ssh)" --> r["script there<br/>report changes / set"]
+    r <--> c2["clipboard there"]
+```
