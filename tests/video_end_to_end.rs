@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 use lanaudio::domain::VideoNode;
 use lanaudio::relay::Status;
 use lanaudio::server::SessionId;
-use lanaudio::video::pipeline::{PROGRESS_ARGS, Quality, VideoPipe, decode_args, encode_args};
+use lanaudio::video::pipeline::{
+    PROGRESS_ARGS, Quality, VideoPipe, blank_args, decode_args, encode_args,
+};
 
 /// The real encoder's settings applied to `seconds` of a test pattern.
 fn encoder(seconds: u32, pace: &[&str]) -> Command {
@@ -32,7 +34,11 @@ fn decoder(frames: &Path) -> Command {
     let mut args = decode_args(VideoNode(0), false, SessionId(1));
     args.truncate(args.len() - 3);
     let mut command = Command::new("ffmpeg");
-    command.args(args).args(["-f", "framemd5"]).arg(frames);
+    // Write each frame at once, so an endless source can be counted too.
+    command
+        .args(args)
+        .args(["-flush_packets", "1", "-f", "framemd5"])
+        .arg(frames);
     command
 }
 
@@ -58,6 +64,22 @@ fn frames_from_the_encoder_come_out_of_the_decoder() {
     let decoded = count(&frames);
     let _ = std::fs::remove_file(&frames);
     assert!(decoded >= 25, "only {decoded} frames");
+}
+
+#[test]
+#[ignore = "needs ffmpeg"]
+fn a_hidden_source_still_sends_frames() {
+    let frames = std::env::temp_dir().join(format!("lanaudio-blank-{}", std::process::id()));
+    let mut blank = Command::new("ffmpeg");
+    blank.args(blank_args(Quality::Low, SessionId(1)));
+    let pipe = VideoPipe::start(blank, decoder(&frames)).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while count(&frames) < 25 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(count(&frames) >= 25);
+    assert_eq!(pipe.status(), Status::Running);
+    let _ = std::fs::remove_file(&frames);
 }
 
 /// Set `LANAUDIO_TEST_LOOPBACK=/dev/videoN` to an unused v4l2loopback device.

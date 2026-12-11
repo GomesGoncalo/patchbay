@@ -40,6 +40,9 @@ pub struct Settings {
     pub quality: Quality,
     /// Flip video left to right, to cancel out a program that mirrors it.
     pub mirror: bool,
+    /// Audio is silenced and video blanked, while the wire and the devices it
+    /// created stay in place.
+    pub muted: bool,
     pub baud: Baud,
 }
 

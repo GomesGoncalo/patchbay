@@ -4,6 +4,7 @@
 //! network hiccup) makes old audio get dropped instead of queued.
 
 use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
@@ -61,6 +62,8 @@ impl State {
 struct Shared {
     state: Mutex<State>,
     changed: Condvar,
+    /// Play silence instead of what was recorded.
+    muted: AtomicBool,
 }
 
 impl Shared {
@@ -106,6 +109,7 @@ impl Relay {
                 status: Status::Starting,
             }),
             changed: Condvar::new(),
+            muted: AtomicBool::new(false),
         });
 
         let recording = Arc::clone(&shared);
@@ -126,6 +130,11 @@ impl Relay {
 
     pub fn status(&self) -> Status {
         self.shared.lock().status.clone()
+    }
+
+    /// Takes effect at once, without interrupting the stream.
+    pub fn set_muted(&self, muted: bool) {
+        self.shared.muted.store(muted, Ordering::Relaxed);
     }
 
     /// Does not wait for the threads: one may be blocked on a dead connection.
@@ -171,6 +180,9 @@ fn play(shared: &Shared, mut player: impl Player, delay: usize) -> Result<(), St
             let ready = (state.buffer.len() - delay).min(chunk.len());
             state.buffer.pop(&mut chunk[..ready])
         };
+        if shared.muted.load(Ordering::Relaxed) {
+            chunk[..n].fill(0);
+        }
         player.write(&chunk[..n])?;
         let mut state = shared.lock();
         if state.status == Status::Starting {
@@ -233,6 +245,22 @@ mod tests {
         let relay = Relay::start(Timing::default(), endless, move || Ok(Sender(tx)));
         assert!(rx.recv_timeout(Duration::from_secs(5)).is_ok());
         assert_eq!(wait_for(&relay, |s| *s == Status::Running), Status::Running);
+    }
+
+    #[test]
+    fn a_muted_relay_plays_silence_until_unmuted() {
+        let (tx, rx) = mpsc::channel();
+        let relay = Relay::start(Timing::default(), endless, move || Ok(Sender(tx)));
+        relay.set_muted(true);
+        let next = || rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while next() != 0 {
+            assert!(Instant::now() < deadline, "never went silent");
+        }
+        relay.set_muted(false);
+        while next() == 0 {
+            assert!(Instant::now() < deadline, "never came back");
+        }
     }
 
     #[test]

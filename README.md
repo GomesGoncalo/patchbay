@@ -68,6 +68,13 @@ that show it the other way round. Note that many meeting programs only mirror
 your own preview: others already see it the right way, and would see it flipped
 with this on.
 
+## Muting
+
+Select a wire and tick **Mute**, or **Hide picture** for video. The wire turns
+dashed. A muted microphone stays available on the other computer and carries
+silence, so a meeting doesn't switch to a different one. Hidden video sends
+black and lets go of the camera.
+
 ## Screen sharing
 
 Each computer's screens appear as video sources. Wire one to **New window** on

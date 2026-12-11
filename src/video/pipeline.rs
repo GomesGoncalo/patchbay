@@ -137,6 +137,55 @@ fn strings(words: &[&str]) -> Vec<String> {
     words.iter().map(|w| (*w).to_owned()).collect()
 }
 
+/// How every encoder compresses and labels its output.
+fn output_args(quality: Quality, session: SessionId) -> Vec<String> {
+    let f = quality.format();
+    let mut args = strings(&[
+        "-an",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-tune",
+        "zerolatency",
+        "-pix_fmt",
+        "yuv420p",
+    ]);
+    let rate = format!("{}k", f.kbit_per_second);
+    args.extend([
+        "-b:v".into(),
+        rate.clone(),
+        "-maxrate".into(),
+        rate,
+        // A small buffer keeps the bitrate steady, and so the delay low.
+        "-bufsize".into(),
+        format!("{}k", f.kbit_per_second / 4),
+        "-g".into(),
+        f.fps.to_string(),
+    ]);
+    args.extend(marker(session));
+    args.extend(strings(&["-f", "mpegts", "-"]));
+    args
+}
+
+/// `ffmpeg` arguments that send a black picture, standing in for a muted source.
+pub fn blank_args(quality: Quality, session: SessionId) -> Vec<String> {
+    let f = quality.format();
+    let (width, height) = f.size.unwrap_or((1280, 720));
+    let mut args = strings(&["-hide_banner", "-loglevel", "error", "-nostdin"]);
+    args.extend(strings(&PROGRESS_ARGS));
+    args.extend([
+        // Produce frames at their real rate, not as fast as possible.
+        "-re".into(),
+        "-f".into(),
+        "lavfi".into(),
+        "-i".into(),
+        format!("color=black:size={width}x{height}:rate={}", f.fps),
+    ]);
+    args.extend(output_args(quality, session));
+    args
+}
+
 /// `ffmpeg` arguments that encode a capture device to standard output.
 pub fn encode_args(
     capture: &CapturePath,
@@ -157,31 +206,7 @@ pub fn encode_args(
         args.extend(["-video_size".into(), format!("{width}x{height}")]);
     }
     args.extend(["-i".into(), capture.to_string()]);
-    args.extend(strings(&[
-        "-an",
-        "-c:v",
-        "libx264",
-        "-preset",
-        "ultrafast",
-        "-tune",
-        "zerolatency",
-        "-pix_fmt",
-        "yuv420p",
-    ]));
-    let rate = format!("{}k", f.kbit_per_second);
-    args.extend([
-        "-b:v".into(),
-        rate.clone(),
-        "-maxrate".into(),
-        rate,
-        // A small buffer keeps the bitrate steady, and so the delay low.
-        "-bufsize".into(),
-        format!("{}k", f.kbit_per_second / 4),
-        "-g".into(),
-        f.fps.to_string(),
-    ]);
-    args.extend(marker(session));
-    args.extend(strings(&["-f", "mpegts", "-"]));
+    args.extend(output_args(quality, session));
     args
 }
 
@@ -325,6 +350,14 @@ mod tests {
     fn native_quality_leaves_the_size_to_the_device() {
         let args = encode_args(&capture(0), false, Quality::Native, SESSION);
         assert!(!args.contains(&"-video_size".to_owned()));
+    }
+
+    #[test]
+    fn a_blank_source_touches_no_device() {
+        let args = blank_args(Quality::Low, SESSION).join(" ");
+        assert!(args.contains("-re -f lavfi -i color=black:size=640x480:rate=30"));
+        assert!(!args.contains("v4l2"));
+        assert!(args.ends_with("-f mpegts -"));
     }
 
     #[test]

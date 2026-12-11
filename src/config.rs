@@ -54,6 +54,8 @@ struct StoredWire {
     quality: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     mirror: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    muted: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     baud: Option<u32>,
 }
@@ -67,6 +69,7 @@ impl StoredWire {
             quality: (settings.quality != default.quality)
                 .then(|| settings.quality.name().to_owned()),
             mirror: settings.mirror,
+            muted: settings.muted,
             baud: (settings.baud != default.baud).then(|| settings.baud.rate()),
         }
     }
@@ -82,6 +85,7 @@ impl StoredWire {
             delay: Delay::from_ms(self.delay_ms.unwrap_or(0))?,
             quality,
             mirror: self.mirror,
+            muted: self.muted,
             baud: self.baud.map(Baud::new).transpose()?.unwrap_or_default(),
         })
     }
@@ -291,6 +295,7 @@ mod tests {
                 delay: Delay::from_ms(120).unwrap(),
                 quality: Quality::High,
                 mirror: true,
+                muted: true,
                 baud: Baud::new(9600).unwrap(),
             },
         );

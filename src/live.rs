@@ -65,6 +65,14 @@ impl Running for Carrier {
             Self::Serial(pipe) => pipe.status(),
         }
     }
+
+    fn set_muted(&self, muted: bool) -> bool {
+        // Video has to be restarted, to swap the camera for a black picture.
+        match self {
+            Self::Audio(route) => route.set_muted(muted),
+            Self::Video(_) | Self::Serial(_) => false,
+        }
+    }
 }
 
 impl Backend for Media {

@@ -75,6 +75,7 @@ struct Widgets {
     delay: gtk::SpinButton,
     quality: gtk::DropDown,
     mirror: gtk::CheckButton,
+    mute: gtk::CheckButton,
     baud: gtk::DropDown,
     add_audio: gtk::Button,
     restart: gtk::Button,
@@ -221,6 +222,9 @@ impl App {
         mirror.set_tooltip_text(Some("Flip the picture left to right"));
         mirror.set_visible(false);
         footer.append(&mirror);
+        let mute = gtk::CheckButton::new();
+        mute.set_visible(false);
+        footer.append(&mute);
         footer.append(&baud);
         let add_audio = gtk::Button::with_label("Also send its audio");
         add_audio.set_tooltip_text(Some("Add a separate wire for this device's sound"));
@@ -294,6 +298,7 @@ impl App {
                 delay,
                 quality,
                 mirror,
+                mute,
                 baud,
                 add_audio,
                 restart,
@@ -353,6 +358,12 @@ impl App {
         self.widgets.mirror.connect_toggled(move |check| {
             let mirror = check.is_active();
             app.change_settings(|settings| settings.mirror = mirror);
+        });
+
+        let app = self.clone();
+        self.widgets.mute.connect_toggled(move |check| {
+            let muted = check.is_active();
+            app.change_settings(|settings| settings.muted = muted);
         });
 
         let app = self.clone();
@@ -659,6 +670,14 @@ impl App {
         self.widgets.delay_box.set_visible(audio);
         self.widgets.quality.set_visible(video);
         self.widgets.mirror.set_visible(video);
+        self.widgets.mute.set_visible(audio || video);
+        let (label, tooltip) = if video {
+            ("Hide picture", "Send black instead, and release the camera")
+        } else {
+            ("Mute", "Send silence, keeping the device in place")
+        };
+        self.widgets.mute.set_label(Some(label));
+        self.widgets.mute.set_tooltip_text(Some(tooltip));
         self.widgets.baud.set_visible(serial);
         let offer = selected.and_then(|route| {
             model::companion_audio(route, &state.snapshot, &state.config.pipeline)
@@ -681,6 +700,7 @@ impl App {
             self.widgets.quality.set_selected(position as u32);
         }
         self.widgets.mirror.set_active(settings.mirror);
+        self.widgets.mute.set_active(settings.muted);
         if let Some(position) = Baud::ALL.iter().position(|b| *b == settings.baud) {
             self.widgets.baud.set_selected(position as u32);
         }
@@ -1010,7 +1030,10 @@ impl App {
                     }
                     Some((_, Status::Stopped)) | None => "not running".to_owned(),
                 };
-                let wire = model::describe(route, &state.snapshot);
+                let mut wire = model::describe(route, &state.snapshot);
+                if state.config.pipeline.settings(route).muted {
+                    wire.push_str("  [muted]");
+                }
                 match model::virtual_port_path(route) {
                     Some(path) => format!("{wire}  ({status})\nVirtual port: {path}"),
                     None => format!("{wire}  ({status})"),
@@ -1092,9 +1115,14 @@ impl App {
             cr.set_source_rgb(red, green, blue);
             let selected = state.selected.as_ref() == Some(route);
             cr.set_line_width(if selected { 6.0 } else { 3.0 });
+            // A muted wire is dashed.
+            if state.config.pipeline.settings(route).muted {
+                cr.set_dash(&[10.0, 7.0], 0.0);
+            }
             trace(cr, curve);
             // Failing to paint a frame is harmless; the next one retries.
             let _ = cr.stroke();
+            cr.set_dash(&[], 0.0);
             arrow_head(cr, curve, End::To(route.inlet()).side());
         }
 

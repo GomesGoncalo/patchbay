@@ -24,6 +24,11 @@ impl Running for AudioRoute {
     fn status(&self) -> Status {
         self.relay.status()
     }
+
+    fn set_muted(&self, muted: bool) -> bool {
+        self.relay.set_muted(muted);
+        true
+    }
 }
 
 impl Drop for AudioRoute {
@@ -147,6 +152,7 @@ impl Audio {
                 return Err("not an audio route".into());
             }
         };
+        relay.set_muted(settings.muted);
         Ok(AudioRoute {
             relay,
             remote: self.remote.clone(),

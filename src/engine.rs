@@ -16,6 +16,11 @@ pub trait Backend {
 
 pub trait Running {
     fn status(&self) -> Status;
+
+    /// Mutes or unmutes without restarting. False if that is not possible.
+    fn set_muted(&self, _muted: bool) -> bool {
+        false
+    }
 }
 
 impl Backend for Audio {
@@ -73,11 +78,28 @@ impl<B: Backend> Engine<B> {
     }
 
     /// Stops routes that were removed and starts new ones. A route whose
-    /// settings changed is restarted. Others are left alone, even failed ones,
-    /// which [`Engine::retry_failed`] deals with.
+    /// settings changed is restarted, unless only muting changed and it can do
+    /// that while running. Others are left alone, even failed ones, which
+    /// [`Engine::retry_failed`] deals with.
     pub fn apply(&mut self, pipeline: &Pipeline) {
-        self.active.retain(|a| {
-            pipeline.routes().contains(&a.route) && pipeline.settings(&a.route) == a.settings
+        self.active.retain_mut(|a| {
+            if !pipeline.routes().contains(&a.route) {
+                return false;
+            }
+            let wanted = pipeline.settings(&a.route);
+            let only_muting = Settings {
+                muted: wanted.muted,
+                ..a.settings
+            } == wanted;
+            let adjusted = a.settings == wanted
+                || (only_muting
+                    && a.running
+                        .as_ref()
+                        .is_ok_and(|running| running.set_muted(wanted.muted)));
+            if adjusted {
+                a.settings = wanted;
+            }
+            adjusted
         });
         for route in pipeline.routes() {
             if !self.active.iter().any(|a| a.route == *route) {
@@ -143,6 +165,11 @@ mod tests {
     impl Running for FakeRoute {
         fn status(&self) -> Status {
             Status::Running
+        }
+
+        fn set_muted(&self, muted: bool) -> bool {
+            self.0.borrow_mut().push(format!("muted {muted}"));
+            true
         }
     }
 
@@ -239,6 +266,22 @@ mod tests {
         assert_eq!(attempts(&engine), 1);
         engine.retry_failed(at(14));
         assert_eq!(attempts(&engine), 2);
+    }
+
+    #[test]
+    fn muting_does_not_restart_a_route() {
+        let log = Log::default();
+        let mut engine = Engine::new(Fake(Rc::clone(&log)));
+        let mut wanted = pipeline(&[send("a")]);
+        engine.apply(&wanted);
+        let muted = Settings {
+            muted: true,
+            ..Settings::default()
+        };
+        wanted.set_settings(&send("a"), muted);
+        engine.apply(&wanted);
+        engine.apply(&wanted);
+        assert_eq!(*log.borrow(), ["start a", "muted true"]);
     }
 
     #[test]

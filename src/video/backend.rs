@@ -135,7 +135,11 @@ impl Video {
             Route::ReceiveVideo { source, target } => (Place::There, source, Place::Here, *target),
             _ => return Err("not a video route".into()),
         };
-        let encoder = self.encoder(from, source, settings.quality)?;
+        let encoder = if settings.muted {
+            self.ffmpeg(from, pipeline::blank_args(settings.quality, self.session))
+        } else {
+            self.encoder(from, source, settings.quality)?
+        };
         let decoder = self.decoder(to, target, settings.mirror);
         let pipe = VideoPipe::start(encoder, decoder)?;
         Ok(match target {
