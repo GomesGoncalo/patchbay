@@ -8,6 +8,7 @@ pub mod controller;
 pub mod devices;
 pub mod domain;
 pub mod engine;
+pub mod live;
 pub mod pipeline;
 pub mod pulse;
 pub mod relay;
