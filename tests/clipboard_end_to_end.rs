@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use patchbay::clipboard::{self, ClipboardPipe};
+use patchbay::clipboard::ClipboardPipe;
 use patchbay::domain::SessionId;
 use patchbay::platform::{ClipboardHost, Current};
 use patchbay::relay::Status;

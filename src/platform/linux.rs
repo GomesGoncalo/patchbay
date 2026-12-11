@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::{AudioHost, ClipboardHost, SerialHost, SystemHost, VideoHost};
-use crate::clipboard;
 use crate::devices::{AudioInput, AudioOutput};
 use crate::domain::{CapturePath, SessionId, SinkName, SourceName, VideoSource, VideoTarget};
+use crate::linux::clipboard;
 use crate::linux::pactl::{self, AudioServer};
 use crate::linux::serial;
 use crate::linux::video::{self, Invocation};

@@ -6,6 +6,7 @@
 //! used there on every platform. On this computer it is used when running on
 //! Linux, through [`crate::platform`].
 
+pub mod clipboard;
 pub mod pactl;
 pub mod screen;
 pub mod serial;

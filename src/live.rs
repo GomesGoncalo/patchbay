@@ -6,12 +6,13 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::audio::{Audio, AudioRoute};
 use crate::capture::Taps;
-use crate::clipboard::{self, ClipboardPipe};
+use crate::clipboard::ClipboardPipe;
 use crate::controller::{Connector, Inventory, Link, Scan};
 use crate::devices::{AudioInput, AudioOutput};
 use crate::domain::SessionId;
 use crate::domain::SshHost;
 use crate::engine::{Backend, Engine, Running};
+use crate::linux;
 use crate::linux::pactl::{self, AudioServer};
 use crate::pipeline::{Pipeline, Route, Settings, Volume};
 use crate::platform::{AudioHost, ClipboardHost, Current, SerialHost, VideoHost};
@@ -132,7 +133,7 @@ impl Backend for Media {
             Route::ShareClipboard => {
                 let there = self
                     .video
-                    .script_there(&clipboard::script(self.video.session));
+                    .script_there(&linux::clipboard::script(self.video.session));
                 let here = Current::clipboard(self.video.session);
                 ClipboardPipe::start(here, there).map(Carrier::Clipboard)
             }
