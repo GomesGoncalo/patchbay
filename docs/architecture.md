@@ -10,7 +10,7 @@ there.
 | Controller | `controller.rs`, `engine.rs` | Turns the wires drawn into running routes, retrying failures |
 | Connection | `ssh.rs`, `remote.rs`, `live.rs` | SSH session, probing and cleaning up the other computer, building each route's carrier |
 | Carriers | `audio.rs`, `video/`, `serial.rs`, `clipboard.rs` | Move audio, video, serial data and the clipboard; `capture.rs` lets a wire be recorded |
-| This computer | `platform/` | `Host`: device lists, running scripts, where captures are saved |
+| This computer | `platform/` | `Host`: audio, camera, screen and serial access, the commands that encode, decode and bridge them, and where files and sockets go |
 | Linux conventions | `linux/` | `pactl`, udev links and screen scripts, used here on Linux and on the other computer always |
 
 The other computer is always Linux. Whatever runs here, the commands sent there
