@@ -6,6 +6,7 @@ use std::str::FromStr;
 
 use thiserror::Error;
 
+use crate::devices::OWN_PREFIX;
 use crate::udev;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -20,6 +21,17 @@ pub enum ParseError {
     BadVideoNode(String),
     #[error("{0:?} is not a screen name such as DP-1")]
     BadScreenName(String),
+}
+
+/// Identifies one connection, so its devices can be told apart and cleaned up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionId(pub u32);
+
+impl SessionId {
+    /// Every device and process of this session carries this in its name.
+    pub fn tag(self) -> String {
+        format!("{OWN_PREFIX}{:08x}_", self.0)
+    }
 }
 
 /// Where to open a camera or capture card: preferably a udev link, which keeps

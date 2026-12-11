@@ -8,7 +8,7 @@ use std::time::Duration;
 use thiserror::Error;
 
 use crate::devices::{self, AudioInput, AudioOutput, DeviceListError, OWN_PREFIX};
-use crate::domain::{ParseError, SinkName, SourceName};
+use crate::domain::{ParseError, SessionId, SinkName, SourceName};
 use crate::process::output_within;
 
 /// Which audio server to talk to.
@@ -96,17 +96,6 @@ fn load_module(pactl: &impl Pactl, args: &[&str]) -> Result<ModuleId, ServerErro
 fn unload_module(pactl: &impl Pactl, id: ModuleId) -> Result<(), ServerError> {
     pactl.run(&["unload-module", &id.0.to_string()])?;
     Ok(())
-}
-
-/// Identifies one connection, so its devices can be told apart and cleaned up.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SessionId(pub u32);
-
-impl SessionId {
-    /// Every device and process of this session carries this in its name.
-    pub fn tag(self) -> String {
-        format!("{OWN_PREFIX}{:08x}_", self.0)
-    }
 }
 
 /// A device name shown to the user, safe to embed in module arguments.

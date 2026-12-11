@@ -9,10 +9,11 @@ use std::process::Stdio;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use patchbay::domain::SessionId;
 use patchbay::serial::{
     Baud, SerialPipe, device_command_here, remote_virtual_port, virtual_port_command_here,
 };
-use patchbay::server::{self, Label, SessionId};
+use patchbay::server::{self, Label};
 use patchbay::ssh::{Login, Options, Session};
 
 fn options() -> Options {

@@ -6,7 +6,7 @@
 //! `ffmpeg` itself on X11, which covers KDE and others when they run on X11.
 
 use crate::domain::ScreenName;
-use crate::server::SessionId;
+use crate::domain::SessionId;
 use crate::video::pipeline::{MIRROR_FILTER, Quality};
 
 const GNOME_LIST: &str = include_str!("gnome_list.py");

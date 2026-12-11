@@ -11,8 +11,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use patchbay::clipboard::{self, ClipboardPipe};
+use patchbay::domain::SessionId;
 use patchbay::relay::Status;
-use patchbay::server::SessionId;
 use patchbay::video::backend::local_script;
 
 fn copy(display: &str, text: &str) {

@@ -10,8 +10,8 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
+use patchbay::domain::SessionId;
 use patchbay::remote::watchdog_command;
-use patchbay::server::SessionId;
 
 const SESSION: SessionId = SessionId(0x1234);
 

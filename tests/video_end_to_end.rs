@@ -9,9 +9,9 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use patchbay::capture;
+use patchbay::domain::SessionId;
 use patchbay::domain::VideoNode;
 use patchbay::relay::Status;
-use patchbay::server::SessionId;
 use patchbay::video::pipeline::{
     PROGRESS_ARGS, Quality, VideoPipe, blank_args, decode_args, encode_args,
 };

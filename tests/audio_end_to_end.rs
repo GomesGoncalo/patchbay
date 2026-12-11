@@ -7,12 +7,13 @@ use std::time::{Duration, Instant};
 
 use patchbay::audio::Audio;
 use patchbay::buffer::bytes_for_ms;
+use patchbay::domain::SessionId;
 use patchbay::engine::Engine;
 use patchbay::pipeline::{Pipeline, Route};
 use patchbay::preview::Listening;
 use patchbay::pulse::{PulsePlayer, PulseRecorder};
 use patchbay::relay::{Player, Recorder, Relay, Status, Timing};
-use patchbay::server::{self, AudioServer, Label, Pactl, SessionId};
+use patchbay::server::{self, AudioServer, Label, Pactl};
 
 /// A square wave, loud enough to tell apart from silence.
 fn tone() -> Vec<u8> {

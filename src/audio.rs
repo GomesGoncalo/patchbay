@@ -1,12 +1,13 @@
 //! Brings audio wires to life: creates the virtual device a wire needs on the
 //! other computer and relays sound through it.
 
+use crate::domain::SessionId;
 use crate::domain::{SinkName, SourceName};
 use crate::engine::Running;
 use crate::pipeline::{Route, Settings, Volume};
 use crate::pulse::{PulsePlayer, PulseRecorder};
 use crate::relay::{Relay, Stage, Status, Timing};
-use crate::server::{self, AudioServer, Label, SessionId, VirtualMic, VirtualSpeaker};
+use crate::server::{self, AudioServer, Label, VirtualMic, VirtualSpeaker};
 use crate::stats::Counters;
 
 enum Created {

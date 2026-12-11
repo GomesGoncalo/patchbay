@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use thiserror::Error;
 
-use crate::server::SessionId;
+use crate::domain::SessionId;
 
 /// Reports what the other computer has, one `key=value` per line.
 pub const PROBE_SCRIPT: &str = r#"

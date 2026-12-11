@@ -11,12 +11,12 @@ use std::time::Duration;
 use thiserror::Error;
 
 use crate::capture::{self, Tap};
+use crate::domain::SessionId;
 use crate::pipeline::Route;
 use crate::process::Process;
 use crate::process::output_within;
 use crate::relay::Status;
 use crate::remote::{bash_command, quote};
-use crate::server::SessionId;
 use crate::ssh::RemoteShell;
 use crate::stats::Counters;
 use crate::udev;

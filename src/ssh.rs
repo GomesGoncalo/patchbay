@@ -14,10 +14,11 @@ use std::{env, fs, io, thread};
 
 use thiserror::Error;
 
+use crate::domain::SessionId;
 use crate::domain::SshHost;
 use crate::process::output_within;
 use crate::remote::{self, Capabilities, PROBE_SCRIPT, ProbeError};
-use crate::server::{AudioServer, SessionId};
+use crate::server::AudioServer;
 
 /// Longest any single step of setting up may take.
 const COMMAND_LIMIT: Duration = Duration::from_secs(20);

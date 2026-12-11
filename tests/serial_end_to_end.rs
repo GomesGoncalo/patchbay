@@ -11,9 +11,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use patchbay::capture::Timestamped;
+use patchbay::domain::SessionId;
 use patchbay::relay::Status;
 use patchbay::serial::{Baud, SerialPipe, device_command_here, virtual_port_command_here};
-use patchbay::server::SessionId;
 
 const SESSION: SessionId = SessionId(3);
 

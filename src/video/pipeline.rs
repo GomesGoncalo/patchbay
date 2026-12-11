@@ -8,11 +8,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::capture::{self, Tap};
+use crate::domain::SessionId;
 use crate::domain::{CapturePath, VideoNode};
 use crate::process::Process;
 use crate::relay::Status;
 use crate::remote::quote;
-use crate::server::SessionId;
 use crate::stats::Counters;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
