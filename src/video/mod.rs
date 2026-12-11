@@ -2,3 +2,4 @@
 //! into a v4l2loopback camera on the other.
 
 pub mod devices;
+pub mod pipeline;
