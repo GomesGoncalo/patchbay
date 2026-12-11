@@ -9,3 +9,4 @@ pub mod pulse;
 pub mod relay;
 pub mod remote;
 pub mod server;
+pub mod ssh;

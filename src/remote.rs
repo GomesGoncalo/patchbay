@@ -22,6 +22,7 @@ true
 ///
 /// `$1` is the session tag and `$2` the seconds of silence tolerated.
 pub const WATCHDOG_SCRIPT: &str = r#"
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 tag=$1
 cleanup() {
   pactl list short modules | grep -F -- "$tag" | cut -f1 | sort -rn |
