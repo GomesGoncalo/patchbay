@@ -16,7 +16,7 @@ use super::model::{self, End, Port, Side};
 use super::presets_menu;
 use super::wire::Curve;
 use crate::config::{self, Config};
-use crate::controller::{Command, Connection, Controller, Snapshot};
+use crate::controller::{Command, Connection, Controller, Inventory, Snapshot};
 use crate::domain::{SshHost, VideoSource, VideoTarget};
 use crate::live::SshConnector;
 use crate::pipeline::{Delay, Outlet, Pipeline, Route, Settings};
@@ -49,6 +49,8 @@ struct State {
     controller: Option<Controller>,
     /// At most one device is being looked at.
     preview: Option<Preview>,
+    /// Set until the connection asked for on startup has been made.
+    connect_when_ready: bool,
 }
 
 enum Preview {
@@ -82,6 +84,7 @@ struct Widgets {
     level: gtk::LevelBar,
     preview: gtk::Button,
     remove: gtk::Button,
+    autoconnect: gtk::CheckButton,
 }
 
 #[derive(Clone)]
@@ -246,6 +249,8 @@ impl App {
         preview.set_visible(false);
         footer.append(&preview);
         footer.append(&remove);
+        let autoconnect = gtk::CheckButton::with_label("Connect on startup");
+        footer.append(&autoconnect);
 
         let toasts = adw::ToastOverlay::new();
         toasts.set_child(Some(&scroll));
@@ -267,6 +272,9 @@ impl App {
         let controller = Controller::spawn(move || SshConnector::new(askpass, config_file));
         controller.send(Command::SetPipeline(config.pipeline.clone()));
 
+        let connect_when_ready = config.connect_on_start && config.host.is_some();
+        autoconnect.set_active(config.connect_on_start);
+
         let app = App {
             state: Rc::new(RefCell::new(State {
                 config,
@@ -279,6 +287,7 @@ impl App {
                 shown: Default::default(),
                 controller: Some(controller),
                 preview: None,
+                connect_when_ready,
             })),
             widgets: Widgets {
                 window,
@@ -305,6 +314,7 @@ impl App {
                 level,
                 preview,
                 remove,
+                autoconnect,
             },
         };
         app.wire_signals(&board);
@@ -405,6 +415,11 @@ impl App {
 
         let app = self.clone();
         self.widgets
+            .autoconnect
+            .connect_toggled(move |check| app.set_connect_on_start(check.is_active()));
+
+        let app = self.clone();
+        self.widgets
             .canvas
             .set_draw_func(move |_, cr, width, _| app.draw(cr, f64::from(width)));
 
@@ -462,6 +477,7 @@ impl App {
                 app.state.borrow_mut().snapshot = snapshot;
                 app.pin_devices();
                 app.refresh();
+                app.connect_on_start_if_due();
             }
             app.update_preview();
             // Card positions are only known after layout, so keep redrawing.
@@ -718,6 +734,49 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Waits until this computer's devices are known, so wires are pinned to
+    /// them before starting.
+    fn connect_on_start_if_due(&self) {
+        let due = {
+            let mut state = self.state.borrow_mut();
+            let ready = state.snapshot.local != Inventory::default();
+            ready && std::mem::take(&mut state.connect_when_ready)
+        };
+        if due {
+            let host = self.state.borrow().config.host.clone();
+            if let Some(host) = host {
+                self.send(Command::Connect(host));
+            }
+        }
+    }
+
+    /// Turning it on gives permission in advance, so it asks for that first.
+    fn set_connect_on_start(&self, wanted: bool) {
+        if self.state.borrow().config.connect_on_start == wanted {
+            return;
+        }
+        if !wanted {
+            self.state.borrow_mut().config.connect_on_start = false;
+            self.save();
+            return;
+        }
+        // Stays unticked until allowed.
+        self.widgets.autoconnect.set_active(false);
+        let wires = self
+            .consequences(&self.state.borrow().config.pipeline)
+            .unwrap_or_default();
+        let body = format!(
+            "Each time lanaudio opens it will connect and start your wires, \
+             including ones you add later, without asking again.\n\n{wires}"
+        );
+        let app = self.clone();
+        self.ask_permission("Connect on startup?", &body, move || {
+            app.state.borrow_mut().config.connect_on_start = true;
+            app.widgets.autoconnect.set_active(true);
+            app.save();
+        });
     }
 
     /// Connecting starts any saved wires, so those need permission first.
@@ -1017,6 +1076,10 @@ impl App {
         }
 
         self.widgets.remove.set_visible(state.selected.is_some());
+        // A setting of the app, so only shown when no wire or device is.
+        self.widgets
+            .autoconnect
+            .set_visible(state.selected.is_none() && state.picked.is_none());
         self.show_settings(&state);
         self.show_preview_controls(&state);
         let info = match (&state.selected, connection) {

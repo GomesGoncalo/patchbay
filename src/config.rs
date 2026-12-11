@@ -15,6 +15,8 @@ use crate::video::pipeline::Quality;
 pub struct Config {
     pub host: Option<SshHost>,
     pub pipeline: Pipeline,
+    /// Connect and start the wires as soon as the app opens, without asking.
+    pub connect_on_start: bool,
 }
 
 #[derive(Debug, Error)]
@@ -40,6 +42,8 @@ pub enum ConfigError {
 #[derive(Serialize, Deserialize)]
 struct Stored {
     host: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    connect_on_start: bool,
     #[serde(default)]
     routes: Vec<StoredWire>,
 }
@@ -187,12 +191,17 @@ impl Config {
             pipeline.add(route.clone())?;
             pipeline.set_settings(&route, settings);
         }
-        Ok(Self { host, pipeline })
+        Ok(Self {
+            host,
+            pipeline,
+            connect_on_start: stored.connect_on_start,
+        })
     }
 
     pub fn to_json(&self) -> Result<String, ConfigError> {
         let stored = Stored {
             host: self.host.as_ref().map(ToString::to_string),
+            connect_on_start: self.connect_on_start,
             routes: self
                 .pipeline
                 .routes()
@@ -275,6 +284,7 @@ mod tests {
         Config {
             host: Some("work-laptop".parse().unwrap()),
             pipeline,
+            connect_on_start: false,
         }
     }
 
@@ -283,6 +293,21 @@ mod tests {
         let config = sample();
         let restored = Config::from_json(&config.to_json().unwrap()).unwrap();
         assert_eq!(restored, config);
+    }
+
+    #[test]
+    fn connecting_on_start_is_off_unless_saved() {
+        assert!(
+            !Config::from_json(r#"{"host":null}"#)
+                .unwrap()
+                .connect_on_start
+        );
+        let config = Config {
+            connect_on_start: true,
+            ..sample()
+        };
+        let restored = Config::from_json(&config.to_json().unwrap()).unwrap();
+        assert!(restored.connect_on_start);
     }
 
     #[test]

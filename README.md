@@ -68,6 +68,13 @@ that show it the other way round. Note that many meeting programs only mirror
 your own preview: others already see it the right way, and would see it flipped
 with this on.
 
+## Connecting on startup
+
+Tick **Connect on startup** at the bottom of the window and lanaudio connects
+and starts your wires as soon as it opens. Because that happens without the
+usual question, it asks once when you turn it on. If logging in needs a
+password, you are still prompted for it.
+
 ## Muting
 
 Select a wire and tick **Mute**, or **Hide picture** for video. The wire turns
