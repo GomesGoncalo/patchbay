@@ -65,6 +65,7 @@ struct Widgets {
     delay: gtk::SpinButton,
     quality: gtk::DropDown,
     baud: gtk::DropDown,
+    add_audio: gtk::Button,
     remove: gtk::Button,
 }
 
@@ -202,6 +203,10 @@ impl App {
         footer.append(&delay_box);
         footer.append(&quality);
         footer.append(&baud);
+        let add_audio = gtk::Button::with_label("Also send its audio");
+        add_audio.set_tooltip_text(Some("Add a separate wire for this device's sound"));
+        add_audio.set_visible(false);
+        footer.append(&add_audio);
         footer.append(&remove);
 
         let toasts = adw::ToastOverlay::new();
@@ -254,6 +259,7 @@ impl App {
                 delay,
                 quality,
                 baud,
+                add_audio,
                 remove,
             },
         };
@@ -303,6 +309,14 @@ impl App {
         self.widgets.baud.connect_selected_notify(move |list| {
             if let Some(&baud) = Baud::ALL.get(list.selected() as usize) {
                 app.change_settings(|settings| settings.baud = baud);
+            }
+        });
+
+        let app = self.clone();
+        self.widgets.add_audio.connect_clicked(move |_| {
+            if let Some(audio) = app.companion_audio() {
+                app.add_wire(audio);
+                app.refresh();
             }
         });
 
@@ -481,6 +495,15 @@ impl App {
         self.pipeline_changed();
     }
 
+    fn companion_audio(&self) -> Option<Route> {
+        let state = self.state.borrow();
+        model::companion_audio(
+            state.selected.as_ref()?,
+            &state.snapshot,
+            &state.config.pipeline,
+        )
+    }
+
     /// Shows the controls that apply to the selected wire.
     fn show_settings(&self, state: &State) {
         let selected = state.selected.as_ref();
@@ -496,6 +519,10 @@ impl App {
         self.widgets.delay_box.set_visible(audio);
         self.widgets.quality.set_visible(video);
         self.widgets.baud.set_visible(serial);
+        let offer = selected.and_then(|route| {
+            model::companion_audio(route, &state.snapshot, &state.config.pipeline)
+        });
+        self.widgets.add_audio.set_visible(offer.is_some());
         let Some(route) = selected else { return };
         let settings = state.config.pipeline.settings(route);
         self.widgets.delay.set_value(f64::from(settings.delay.ms()));

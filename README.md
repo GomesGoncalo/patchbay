@@ -50,6 +50,10 @@ Your setup is saved automatically. **Save…** and **Load…** keep more than on
 | A camera or capture card → a virtual camera on the other side | Video, either direction |
 | A serial port → *New virtual serial port* on the other side | The port appears there, either direction |
 
+If a camera or capture card also has sound, selecting its video wire offers
+**Also send its audio**. That adds an ordinary, separate wire, which you can
+delay or remove on its own.
+
 Wire settings: audio can be delayed (to line it up with video), video has three
 quality levels, and serial ports have a baud rate.
 

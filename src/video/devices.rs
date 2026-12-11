@@ -1,9 +1,9 @@
 //! Finding video devices, with a script that works the same on both computers.
 
-use crate::domain::{CapturePath, VideoNode};
+use crate::domain::{CapturePath, UsbDevice, VideoNode};
 use crate::udev;
 
-/// Prints `node, index, kind, mjpeg, path, name` per device, tab separated.
+/// Prints `node, index, kind, mjpeg, path, usb, name` per device, tab separated.
 /// Needs [`udev::FUNCTIONS`].
 const LIST_BODY: &str = r#"
 for dir in /sys/class/video4linux/video*; do
@@ -14,13 +14,16 @@ for dir in /sys/class/video4linux/video*; do
   case $(readlink -f "$dir") in */devices/virtual/*) kind=loopback ;; esac
   mjpeg=no
   path=/dev/$node
+  usb=
   if [ "$kind" = capture ]; then
     if command -v v4l2-ctl >/dev/null; then
       v4l2-ctl -d "/dev/$node" --list-formats 2>/dev/null | grep -q MJPG && mjpeg=yes
     fi
-    path=$(stable_path "/dev/$node" v4l "$(usb_device "$(readlink -f "$dir/device")")")
+    usb=$(usb_device "$(readlink -f "$dir/device")")
+    path=$(stable_path "/dev/$node" v4l "$usb")
   fi
-  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$node" "$index" "$kind" "$mjpeg" "$path" "$(cat "$dir/name")"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "$node" "$index" "$kind" "$mjpeg" "$path" "${usb##*/}" "$(cat "$dir/name")"
 done
 "#;
 
@@ -38,6 +41,7 @@ pub struct CaptureDevice {
     pub label: String,
     /// Compressed capture, which usually allows higher frame rates over USB.
     pub mjpeg: bool,
+    pub usb: Option<UsbDevice>,
 }
 
 /// A virtual camera that video can be written into.
@@ -57,8 +61,8 @@ pub struct VideoDevices {
 pub fn parse(output: &str) -> VideoDevices {
     let mut devices = VideoDevices::default();
     for line in output.lines() {
-        let fields: Vec<&str> = line.splitn(6, '\t').collect();
-        let [node, index, kind, mjpeg, path, name] = fields[..] else {
+        let fields: Vec<&str> = line.splitn(7, '\t').collect();
+        let [node, index, kind, mjpeg, path, usb, name] = fields[..] else {
             continue;
         };
         let (Ok(node), Ok(path)) = (node.parse(), path.parse()) else {
@@ -72,6 +76,7 @@ pub fn parse(output: &str) -> VideoDevices {
                 node,
                 label,
                 mjpeg: mjpeg == "yes",
+                usb: UsbDevice::from_port(usb),
             }),
             "loopback" => devices.loopbacks.push(LoopbackDevice { node, label }),
             _ => {}
@@ -86,10 +91,10 @@ pub fn parse(output: &str) -> VideoDevices {
 mod tests {
     use super::*;
 
-    const OUTPUT: &str = "video2\t0\tcapture\tyes\t/dev/v4l/by-id/usb-hdmi\tHDMI capture\n\
-                          video0\t0\tcapture\tno\t/dev/video0\tUSB camera\n\
-                          video1\t1\tcapture\tno\t/dev/video1\tUSB camera\n\
-                          video10\t0\tloopback\tno\t/dev/video10\tlanaudio\n\
+    const OUTPUT: &str = "video2\t0\tcapture\tyes\t/dev/v4l/by-id/usb-hdmi\t8-1\tHDMI capture\n\
+                          video0\t0\tcapture\tno\t/dev/video0\t\tUSB camera\n\
+                          video1\t1\tcapture\tno\t/dev/video1\t\tUSB camera\n\
+                          video10\t0\tloopback\tno\t/dev/video10\t\tlanaudio\n\
                           nonsense\n";
 
     #[test]
@@ -112,6 +117,8 @@ mod tests {
         assert!(!devices.captures[0].mjpeg);
         assert!(devices.captures[1].mjpeg);
         assert_eq!(devices.captures[1].path.as_str(), "/dev/v4l/by-id/usb-hdmi");
+        assert_eq!(devices.captures[1].usb, UsbDevice::from_port("8-1"));
+        assert_eq!(devices.captures[0].usb, None);
     }
 
     #[test]

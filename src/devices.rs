@@ -3,7 +3,7 @@
 use serde::Deserialize;
 use thiserror::Error;
 
-use crate::domain::{SinkName, SourceName};
+use crate::domain::{SinkName, SourceName, UsbDevice};
 
 /// Prefix of every device this program creates.
 pub const OWN_PREFIX: &str = "lanaudio_";
@@ -12,6 +12,8 @@ pub const OWN_PREFIX: &str = "lanaudio_";
 pub struct AudioInput {
     pub name: SourceName,
     pub label: String,
+    /// Set for USB devices, to match audio with video from the same one.
+    pub usb: Option<UsbDevice>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,6 +40,8 @@ struct RawSource {
 struct Properties {
     #[serde(rename = "device.class")]
     class: Option<String>,
+    #[serde(rename = "sysfs.path")]
+    sysfs_path: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -61,6 +65,11 @@ pub fn parse_inputs(json: &str) -> Result<Vec<AudioInput>, DeviceListError> {
             Some(AudioInput {
                 name: s.name.parse().ok()?,
                 label: s.description,
+                usb: s
+                    .properties
+                    .sysfs_path
+                    .as_deref()
+                    .and_then(UsbDevice::in_sysfs_path),
             })
         })
         .collect())
@@ -87,7 +96,7 @@ mod tests {
     use super::*;
 
     const SOURCES: &str = r#"[
-        {"name":"alsa_input.usb-mic.mono","description":"USB Mic","properties":{"device.class":"sound"}},
+        {"name":"alsa_input.usb-mic.mono","description":"USB Mic","properties":{"device.class":"sound","sysfs.path":"/devices/x/usb1/1-2/1-2:1.0/sound/card0"}},
         {"name":"alsa_output.hp.monitor","description":"Monitor of HP","properties":{"device.class":"monitor"}},
         {"name":"lanaudio_1_0_mic","description":"lanaudio: Mic","properties":{}},
         {"name":"bad name","description":"Unrepresentable"}
@@ -106,6 +115,7 @@ mod tests {
             vec![AudioInput {
                 name: "alsa_input.usb-mic.mono".parse().unwrap(),
                 label: "USB Mic".into(),
+                usb: UsbDevice::from_port("1-2"),
             }]
         );
     }

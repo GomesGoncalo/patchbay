@@ -97,6 +97,27 @@ device_name!(
     SinkName
 );
 
+/// A physical USB device, identified by where it is plugged in, such as
+/// `3-4.4.2`. A capture card's video and audio share one.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct UsbDevice(String);
+
+impl UsbDevice {
+    /// Parses a sysfs directory name such as `3-4.4.2`.
+    pub fn from_port(name: &str) -> Option<Self> {
+        let (bus, ports) = name.split_once('-')?;
+        let number = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+        (number(bus) && ports.split('.').all(number)).then(|| Self(name.to_owned()))
+    }
+
+    /// The USB device that something at this sysfs path belongs to.
+    pub fn in_sysfs_path(path: &str) -> Option<Self> {
+        // Interfaces are named `<device>:<configuration>.<interface>`.
+        path.rsplit('/')
+            .find_map(|part| Self::from_port(part.split_once(':')?.0))
+    }
+}
+
 /// A `/dev/videoN` device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct VideoNode(pub u32);
@@ -186,6 +207,24 @@ mod tests {
         assert_eq!("/dev/video2".parse(), Ok(VideoNode(2)));
         assert_eq!("video10".parse(), Ok(VideoNode(10)));
         assert_eq!(VideoNode(3).to_string(), "/dev/video3");
+    }
+
+    #[test]
+    fn finds_the_usb_device_in_a_sound_card_path() {
+        let path =
+            "/devices/pci0000:00/0000:00:08.1/0000:65:00.4/usb1/1-1/1-1.4/1-1.4:1.2/sound/card0";
+        assert_eq!(
+            UsbDevice::in_sysfs_path(path),
+            UsbDevice::from_port("1-1.4")
+        );
+    }
+
+    #[test]
+    fn sound_cards_that_are_not_usb_have_no_usb_device() {
+        let path = "/devices/pci0000:00/0000:00:08.1/0000:65:00.6/sound/card2";
+        assert_eq!(UsbDevice::in_sysfs_path(path), None);
+        assert_eq!(UsbDevice::from_port(""), None);
+        assert_eq!(UsbDevice::from_port("usb1"), None);
     }
 
     #[test]

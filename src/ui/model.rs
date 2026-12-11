@@ -324,6 +324,32 @@ pub fn pinned(route: &Route, snapshot: &Snapshot) -> Option<Route> {
     })
 }
 
+/// For a wire sending video from a device that also has sound, such as an HDMI
+/// grabber: the wire that would send the sound too, if there is not one yet.
+/// It is only ever offered; video and audio stay separate wires.
+pub fn companion_audio(route: &Route, snapshot: &Snapshot, pipeline: &Pipeline) -> Option<Route> {
+    let Route::SendVideo { capture, .. } = route else {
+        return None;
+    };
+    let usb = snapshot
+        .local
+        .video
+        .captures
+        .iter()
+        .find(|d| d.path == *capture)?
+        .usb
+        .as_ref()?;
+    let input = snapshot
+        .local
+        .inputs
+        .iter()
+        .find(|d| d.usb.as_ref() == Some(usb))?;
+    let audio = Route::SendInput {
+        input: input.name.clone(),
+    };
+    (!pipeline.routes().contains(&audio)).then_some(audio)
+}
+
 /// Where the virtual port made by a serial wire can be opened.
 pub fn virtual_port_path(route: &Route) -> Option<String> {
     match route {
@@ -397,6 +423,7 @@ mod tests {
                 inputs: vec![AudioInput {
                     name: "mic".parse().unwrap(),
                     label: "Shure".into(),
+                    usb: None,
                 }],
                 ..Inventory::default()
             },
@@ -463,8 +490,8 @@ mod tests {
             ..Snapshot::default()
         };
         snapshot.remote.video = crate::video::devices::parse(
-            "video4\t0\tloopback\tno\t/dev/video4\tcamera\n\
-             video5\t0\tloopback\tno\t/dev/video5\tstb\n",
+            "video4\t0\tloopback\tno\t/dev/video4\t\tcamera\n\
+             video5\t0\tloopback\tno\t/dev/video5\t\tstb\n",
         );
         let wire = |capture: u32, loopback| Route::SendVideo {
             capture: VideoNode(capture).to_string().parse().unwrap(),
@@ -514,6 +541,34 @@ mod tests {
         assert_eq!(pinned(&stable, &snapshot), None);
         // Nothing is known about a port that is not plugged in.
         assert_eq!(pinned(&numbered, &Snapshot::default()), None);
+    }
+
+    #[test]
+    fn a_grabbers_sound_is_offered_with_its_picture_until_wired() {
+        let mut snapshot = snapshot();
+        snapshot.local.inputs[0].usb = crate::domain::UsbDevice::from_port("8-1");
+        snapshot.local.video = crate::video::devices::parse(
+            "video0\t0\tcapture\tyes\t/dev/video0\t8-1\tGrabber\n\
+             video2\t0\tcapture\tyes\t/dev/video2\t3-4\tWebcam\n",
+        );
+        let video = |path: &str| Route::SendVideo {
+            capture: path.parse().unwrap(),
+            loopback: VideoNode(4),
+        };
+        let audio = Route::SendInput {
+            input: "mic".parse().unwrap(),
+        };
+        let mut pipeline = Pipeline::default();
+        let grabber = video("/dev/video0");
+        assert_eq!(
+            companion_audio(&grabber, &snapshot, &pipeline),
+            Some(audio.clone())
+        );
+        // A different device has nothing to offer.
+        let webcam = video("/dev/video2");
+        assert_eq!(companion_audio(&webcam, &snapshot, &pipeline), None);
+        pipeline.add(audio).unwrap();
+        assert_eq!(companion_audio(&grabber, &snapshot, &pipeline), None);
     }
 
     #[test]
