@@ -7,6 +7,19 @@ Nothing is installed or written to disk on the other computer, and nothing there
 needs root. What gets created there disappears when you disconnect, quit, or
 lose the network.
 
+## Demos
+
+Short recordings of the window, made with made-up devices and a throwaway
+server standing in for the other computer:
+
+- [Overview](docs/media/overview.webm): connecting, then looking at each wire's
+  speed, buffer and uptime.
+- [Adaptive buffer](docs/media/adaptive-buffer.webm): an adaptive wire grows its
+  margin as the link stalls, then the same wire is switched to a fixed margin.
+
+They show the window as it was when they were recorded, so they can differ from
+the current one.
+
 ## Run
 
 ```bash
