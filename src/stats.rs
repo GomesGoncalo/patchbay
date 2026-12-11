@@ -1,6 +1,6 @@
 //! How much is going through each wire.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use crate::pipeline::{Kind, Route};
@@ -32,11 +32,16 @@ pub struct Rates {
 /// Long enough to smooth over bursts, short enough to feel live.
 const INTERVAL: Duration = Duration::from_secs(1);
 
+/// How many one-second readings of speed are kept, so a minute.
+const HISTORY: usize = 60;
+
 struct Track {
     started: Instant,
     since: Instant,
     then: Counters,
     rates: Option<Rates>,
+    /// Bits per second at each reading, oldest first.
+    history: VecDeque<f64>,
 }
 
 impl Track {
@@ -46,6 +51,7 @@ impl Track {
             since: now,
             then: totals,
             rates: None,
+            history: VecDeque::with_capacity(HISTORY),
         }
     }
 }
@@ -74,8 +80,13 @@ impl Meter {
                 continue;
             }
             let per_second = |now: u64, then: u64| (now - then) as f64 / elapsed.as_secs_f64();
+            let bits_per_second = 8.0 * per_second(totals.bytes, track.then.bytes);
+            if track.history.len() == HISTORY {
+                track.history.pop_front();
+            }
+            track.history.push_back(bits_per_second);
             track.rates = Some(Rates {
-                bits_per_second: 8.0 * per_second(totals.bytes, track.then.bytes),
+                bits_per_second,
                 frames_per_second: per_second(totals.frames, track.then.frames),
                 dropping: totals.dropped_ms > track.then.dropped_ms,
                 totals: *totals,
@@ -90,6 +101,28 @@ impl Meter {
     pub fn rates(&self, route: &Route) -> Option<Rates> {
         self.0.get(route)?.rates
     }
+
+    /// The speed over the last minute, oldest first. Empty until a wire has
+    /// been watched for a moment, and again after it restarts.
+    pub fn history(&self, route: &Route) -> Vec<f64> {
+        self.0
+            .get(route)
+            .map_or_else(Vec::new, |track| track.history.iter().copied().collect())
+    }
+}
+
+/// Speeds drawn as a row of bars, each as tall as it is compared with the
+/// fastest. A stall shows as a dip, and a wire carrying nothing as a flat line.
+pub fn sparkline(speeds: &[f64]) -> String {
+    const BARS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+    let fastest = speeds.iter().copied().fold(0.0, f64::max);
+    speeds
+        .iter()
+        .map(|&speed| {
+            let level = if fastest > 0.0 { speed / fastest } else { 0.0 };
+            BARS[(level * (BARS.len() - 1) as f64).round() as usize]
+        })
+        .collect()
 }
 
 fn speed(bits_per_second: f64) -> String {
@@ -214,6 +247,31 @@ mod tests {
         assert_eq!(meter.rates(&video()), None);
         meter.update(at(3), &[]);
         assert_eq!(meter.rates(&video()), None);
+    }
+
+    #[test]
+    fn the_last_minute_of_speeds_is_kept() {
+        let mut meter = Meter::default();
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        meter.update(at(0), &[(video(), totals(0, 0))]);
+        assert!(meter.history(&video()).is_empty());
+        for second in 1..=70 {
+            meter.update(at(second), &[(video(), totals(second * 125, second))]);
+        }
+        let history = meter.history(&video());
+        assert_eq!(history.len(), 60);
+        assert!(history.iter().all(|&bits| bits == 1000.0));
+        meter.update(at(71), &[(video(), totals(0, 0))]);
+        assert!(meter.history(&video()).is_empty(), "a restart starts over");
+    }
+
+    #[test]
+    fn bars_are_as_tall_as_the_speed_compared_with_the_fastest() {
+        assert_eq!(sparkline(&[]), "");
+        assert_eq!(sparkline(&[0.0, 0.0]), "▁▁");
+        assert_eq!(sparkline(&[0.0, 50.0, 100.0]), "▁▅█");
+        assert_eq!(sparkline(&[100.0, 0.0, 100.0]), "█▁█");
     }
 
     #[test]

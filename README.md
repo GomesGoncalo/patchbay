@@ -100,6 +100,7 @@ wire.
 Working wires carry a small label with their bitrate, plus the frame rate for
 video. An audio wire says **dropping** when the network can't keep up. Select a wire for the details, including how much it has
 carried, how long it has been up, and any audio dropped to keep the delay down.
+It also draws the speed over the last minute as a row of bars, so a stall shows as a dip.
 
 ## Clipboard
 

@@ -197,6 +197,8 @@ impl App {
                 let mut info = format!("{wire}  ({status})");
                 if let Some(rates) = state.meter.rates(route) {
                     info = format!("{info}\n{}", stats::long(route, &rates));
+                    let history = stats::sparkline(&state.meter.history(route));
+                    info = format!("{info}\nLast minute  {history}");
                 }
                 if let Some(path) = model::virtual_port_path(route) {
                     info = format!("{info}\nVirtual port: {path}");
