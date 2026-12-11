@@ -9,7 +9,6 @@ use std::time::{Duration, Instant};
 
 use crate::capture::{self, Tap};
 use crate::domain::SessionId;
-use crate::domain::{CapturePath, VideoNode};
 use crate::process::Process;
 use crate::relay::Status;
 use crate::remote::quote;
@@ -132,16 +131,16 @@ impl Frames {
 }
 
 /// Marks a process as ours, so the cleanup watchdog can find it.
-fn marker(session: SessionId) -> [String; 2] {
+pub(crate) fn marker(session: SessionId) -> [String; 2] {
     ["-metadata".into(), format!("comment={}", session.tag())]
 }
 
-fn strings(words: &[&str]) -> Vec<String> {
+pub(crate) fn strings(words: &[&str]) -> Vec<String> {
     words.iter().map(|w| (*w).to_owned()).collect()
 }
 
 /// How every encoder compresses and labels its output.
-fn output_args(quality: Quality, session: SessionId) -> Vec<String> {
+pub(crate) fn output_args(quality: Quality, session: SessionId) -> Vec<String> {
     let f = quality.format();
     let mut args = strings(&[
         "-an",
@@ -189,62 +188,8 @@ pub fn blank_args(quality: Quality, session: SessionId) -> Vec<String> {
     args
 }
 
-/// `ffmpeg` arguments that encode a capture device to standard output.
-pub fn encode_args(
-    capture: &CapturePath,
-    mjpeg: bool,
-    quality: Quality,
-    session: SessionId,
-) -> Vec<String> {
-    let f = quality.format();
-    let mut args = strings(&["-hide_banner", "-loglevel", "error", "-nostdin"]);
-    args.extend(strings(&PROGRESS_ARGS));
-    args.extend(strings(&["-f", "v4l2"]));
-    if mjpeg {
-        args.extend(strings(&["-input_format", "mjpeg"]));
-    }
-    args.extend(["-framerate".into(), f.fps.to_string()]);
-    // Without a size the device picks its default.
-    if let Some((width, height)) = f.size {
-        args.extend(["-video_size".into(), format!("{width}x{height}")]);
-    }
-    args.extend(["-i".into(), capture.to_string()]);
-    args.extend(output_args(quality, session));
-    args
-}
-
 /// The `ffmpeg` filter that flips a picture left to right.
 pub const MIRROR_FILTER: &str = "hflip";
-
-/// `ffmpeg` arguments that decode standard input into a virtual camera.
-pub fn decode_args(node: VideoNode, mirror: bool, session: SessionId) -> Vec<String> {
-    let mut args = strings(&[
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-fflags",
-        "nobuffer",
-        "-flags",
-        "low_delay",
-        // Small, because a still screen produces very little to probe.
-        "-probesize",
-        "4096",
-        "-analyzeduration",
-        "0",
-        "-f",
-        "mpegts",
-        "-i",
-        "-",
-        "-pix_fmt",
-        "yuv420p",
-    ]);
-    if mirror {
-        args.extend(strings(&["-vf", MIRROR_FILTER]));
-    }
-    args.extend(marker(session));
-    args.extend(["-f".into(), "v4l2".into(), node.to_string()]);
-    args
-}
 
 /// The remote command line running `ffmpeg` with `args`.
 pub fn remote_ffmpeg(args: &[String]) -> String {
@@ -355,50 +300,12 @@ mod tests {
 
     const SESSION: SessionId = SessionId(7);
 
-    fn capture(number: u32) -> CapturePath {
-        VideoNode(number).to_string().parse().unwrap()
-    }
-
-    #[test]
-    fn encoder_reads_the_device_and_writes_to_stdout() {
-        let args = encode_args(&capture(2), true, Quality::Medium, SESSION).join(" ");
-        assert!(args.contains("-input_format mjpeg -framerate 30 -video_size 1280x720"));
-        assert!(args.contains("-i /dev/video2"));
-        assert!(args.ends_with("-metadata comment=patchbay_00000007_ -f mpegts -"));
-    }
-
-    #[test]
-    fn mjpeg_is_only_requested_when_supported() {
-        let args = encode_args(&capture(0), false, Quality::Low, SESSION);
-        assert!(!args.contains(&"-input_format".to_owned()));
-    }
-
-    #[test]
-    fn native_quality_leaves_the_size_to_the_device() {
-        let args = encode_args(&capture(0), false, Quality::Native, SESSION);
-        assert!(!args.contains(&"-video_size".to_owned()));
-    }
-
     #[test]
     fn a_blank_source_touches_no_device() {
         let args = blank_args(Quality::Low, SESSION).join(" ");
         assert!(args.contains("-re -f lavfi -i color=black:size=640x480:rate=30"));
         assert!(!args.contains("v4l2"));
         assert!(args.ends_with("-f mpegts -"));
-    }
-
-    #[test]
-    fn decoder_writes_into_the_loopback() {
-        let args = decode_args(VideoNode(9), false, SESSION).join(" ");
-        assert!(args.ends_with("-f v4l2 /dev/video9"));
-        assert!(args.contains("comment=patchbay_00000007_"));
-        assert!(!args.contains("hflip"));
-    }
-
-    #[test]
-    fn mirroring_flips_while_decoding() {
-        let args = decode_args(VideoNode(9), true, SESSION).join(" ");
-        assert!(args.contains("-vf hflip"));
     }
 
     #[test]

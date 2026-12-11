@@ -10,13 +10,14 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
-use std::{env, fs, io, thread};
+use std::{fs, io, thread};
 
 use thiserror::Error;
 
 use crate::domain::SessionId;
 use crate::domain::SshHost;
 use crate::linux::pactl::AudioServer;
+use crate::platform::{Current, Host};
 use crate::process::output_within;
 use crate::remote::{self, Capabilities, PROBE_SCRIPT, ProbeError};
 
@@ -115,7 +116,7 @@ pub struct Session {
 
 /// A private directory for the control and audio sockets.
 fn socket_dir(session: SessionId) -> io::Result<PathBuf> {
-    let base = env::var_os("XDG_RUNTIME_DIR").map_or_else(env::temp_dir, PathBuf::from);
+    let base = Current::runtime_directory();
     let dir = base.join(format!("patchbay-{:08x}", session.0));
     fs::DirBuilder::new().mode(0o700).create(&dir)?;
     Ok(dir)

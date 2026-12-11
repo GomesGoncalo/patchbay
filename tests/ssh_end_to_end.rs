@@ -11,9 +11,8 @@ use std::time::{Duration, Instant};
 
 use patchbay::domain::SessionId;
 use patchbay::linux::pactl::{self, Label};
-use patchbay::serial::{
-    Baud, SerialPipe, device_command_here, remote_virtual_port, virtual_port_command_here,
-};
+use patchbay::platform::{Current, Host};
+use patchbay::serial::{Baud, SerialPipe, remote_virtual_port};
 use patchbay::ssh::{Login, Options, Session};
 
 fn options() -> Options {
@@ -77,8 +76,8 @@ fn serial_scripts_work_over_ssh() {
         .unwrap();
     wait_for(&there);
     let wire = SerialPipe::start(
-        device_command_here(there.to_str().unwrap(), Baud::default(), session.id()),
-        virtual_port_command_here(here.to_str().unwrap(), session.id()),
+        Current::serial_device(there.to_str().unwrap(), Baud::default(), session.id()),
+        Current::serial_virtual_port(here.to_str().unwrap(), session.id()),
     )
     .unwrap();
     wait_for(&here);

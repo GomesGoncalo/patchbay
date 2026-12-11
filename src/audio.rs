@@ -6,8 +6,9 @@ use crate::domain::{SinkName, SourceName};
 use crate::engine::Running;
 use crate::linux::pactl::{self, AudioServer, Label, VirtualMic, VirtualSpeaker};
 use crate::pipeline::{Route, Settings, Volume};
+use crate::platform::{Current, Host};
 use crate::pulse::{PulsePlayer, PulseRecorder};
-use crate::relay::{Relay, Stage, Status, Timing};
+use crate::relay::{Player, Recorder, Relay, Stage, Status, Timing};
 use crate::stats::Counters;
 
 enum Created {
@@ -28,32 +29,50 @@ impl Created {
     }
 }
 
+/// Where one end of a wire is: on this computer, whatever its platform uses
+/// for audio, or on the other one, which is always a PulseAudio server.
+#[derive(Debug, Clone)]
+enum End<N> {
+    Here(N),
+    There(AudioServer, N),
+}
+
 /// The two streams a wire joins.
 #[derive(Debug, Clone)]
 struct Ends {
-    from: (AudioServer, SourceName),
-    into: (AudioServer, SinkName),
+    from: End<SourceName>,
+    into: End<SinkName>,
+}
+
+fn record(end: End<SourceName>) -> Result<Box<dyn Recorder>, String> {
+    match end {
+        End::Here(source) => Current::record_audio(&source),
+        End::There(server, source) => {
+            PulseRecorder::open(&server, &source).map(|r| Box::new(r) as Box<dyn Recorder>)
+        }
+    }
+}
+
+fn play(end: End<SinkName>) -> Result<Box<dyn Player>, String> {
+    match end {
+        End::Here(sink) => Current::play_audio(&sink),
+        End::There(server, sink) => {
+            PulsePlayer::open(&server, &sink).map(|p| Box::new(p) as Box<dyn Player>)
+        }
+    }
 }
 
 impl Ends {
-    fn new(from: (&AudioServer, SourceName), into: (&AudioServer, SinkName)) -> Self {
-        Self {
-            from: (from.0.clone(), from.1),
-            into: (into.0.clone(), into.1),
-        }
-    }
-
     /// Records from one and plays into the other.
     fn relay(&self, settings: Settings) -> Relay {
-        let (from_server, source) = self.from.clone();
-        let (into_server, sink) = self.into.clone();
+        let (from, into) = (self.from.clone(), self.into.clone());
         let relay = Relay::start(
             Timing {
                 delay_ms: settings.delay.ms(),
                 ..Timing::default()
             },
-            move || PulseRecorder::open(&from_server, &source),
-            move || PulsePlayer::open(&into_server, &sink),
+            move || record(from),
+            move || play(into),
         );
         relay.set_muted(settings.muted);
         relay.set_volume(settings.volume);
@@ -64,7 +83,7 @@ impl Ends {
 pub struct AudioRoute {
     ends: Ends,
     relay: Relay,
-    remote: AudioServer,
+    remote: Option<AudioServer>,
     created: Created,
 }
 
@@ -105,9 +124,13 @@ impl Drop for AudioRoute {
     fn drop(&mut self) {
         self.relay.stop();
         // Best effort: if the connection is gone, the watchdog removes it.
-        let _ = match std::mem::replace(&mut self.created, Created::Nothing) {
-            Created::Mic(mic) => mic.remove(&self.remote),
-            Created::Speaker(speaker) => speaker.remove(&self.remote),
+        let created = std::mem::replace(&mut self.created, Created::Nothing);
+        let (Some(remote), true) = (&self.remote, !matches!(created, Created::Nothing)) else {
+            return;
+        };
+        let _ = match created {
+            Created::Mic(mic) => mic.remove(remote),
+            Created::Speaker(speaker) => speaker.remove(remote),
             Created::Nothing => Ok(()),
         };
     }
@@ -115,16 +138,15 @@ impl Drop for AudioRoute {
 
 #[derive(Debug, Clone)]
 pub struct Audio {
-    pub local: AudioServer,
-    pub remote: AudioServer,
+    /// The other computer's audio server, when connected to one.
+    remote: Option<AudioServer>,
     pub session: SessionId,
     next_index: u32,
 }
 
 impl Audio {
-    pub fn new(local: AudioServer, remote: AudioServer, session: SessionId) -> Self {
+    pub fn new(remote: Option<AudioServer>, session: SessionId) -> Self {
         Self {
-            local,
             remote,
             session,
             next_index: 0,
@@ -136,54 +158,67 @@ impl Audio {
         self.next_index
     }
 
+    fn remote(&self) -> Result<&AudioServer, String> {
+        self.remote
+            .as_ref()
+            .ok_or_else(|| "not connected to the other computer".to_owned())
+    }
+
     /// Fails for video routes, which this does not handle.
     pub fn start(&mut self, route: &Route, settings: Settings) -> Result<AudioRoute, String> {
         let (ends, created) = match route {
             Route::Monitor { input, play_on } => {
-                let ends = Ends::new((&self.local, input.clone()), (&self.local, play_on.clone()));
+                let ends = Ends {
+                    from: End::Here(input.clone()),
+                    into: End::Here(play_on.clone()),
+                };
                 (ends, Created::Nothing)
             }
             Route::SendInput { input } => {
-                let label = pactl::list_inputs(&self.local)
-                    .map_err(|e| e.to_string())?
+                let remote = self.remote()?.clone();
+                let label = Current::audio_inputs()?
                     .into_iter()
                     .find(|device| device.name == *input)
                     .ok_or_else(|| format!("{input} is not plugged in"))?
                     .label;
                 let index = self.index();
-                let mic = pactl::create_mic(&self.remote, self.session, index, &Label::new(&label))
+                let mic = pactl::create_mic(&remote, self.session, index, &Label::new(&label))
                     .map_err(|e| e.to_string())?;
-                let ends = Ends::new(
-                    (&self.local, input.clone()),
-                    (&self.remote, mic.feed.clone()),
-                );
+                let ends = Ends {
+                    from: End::Here(input.clone()),
+                    into: End::There(remote, mic.feed.clone()),
+                };
                 (ends, Created::Mic(mic))
             }
             Route::ReceiveNewSpeaker { play_on } => {
-                let label = pactl::list_outputs(&self.local)
-                    .map_err(|e| e.to_string())?
+                let remote = self.remote()?.clone();
+                let label = Current::audio_outputs()?
                     .into_iter()
                     .find(|device| device.name == *play_on)
                     .ok_or_else(|| format!("{play_on} is not plugged in"))?
                     .label;
                 let index = self.index();
                 let speaker =
-                    pactl::create_speaker(&self.remote, self.session, index, &Label::new(&label))
+                    pactl::create_speaker(&remote, self.session, index, &Label::new(&label))
                         .map_err(|e| e.to_string())?;
-                let ends = Ends::new(
-                    (&self.remote, speaker.monitor.clone()),
-                    (&self.local, play_on.clone()),
-                );
+                let ends = Ends {
+                    from: End::There(remote, speaker.monitor.clone()),
+                    into: End::Here(play_on.clone()),
+                };
                 (ends, Created::Speaker(speaker))
             }
             Route::MirrorOutput { remote, play_on } => {
-                let monitor = pactl::list_outputs(&self.remote)
+                let server = self.remote()?.clone();
+                let monitor = pactl::list_outputs(&server)
                     .map_err(|e| e.to_string())?
                     .into_iter()
                     .find(|device| device.name == *remote)
                     .ok_or_else(|| format!("{remote} is not there any more"))?
                     .monitor;
-                let ends = Ends::new((&self.remote, monitor), (&self.local, play_on.clone()));
+                let ends = Ends {
+                    from: End::There(server, monitor),
+                    into: End::Here(play_on.clone()),
+                };
                 (ends, Created::Nothing)
             }
             Route::SendVideo { .. }
@@ -200,5 +235,22 @@ impl Audio {
             remote: self.remote.clone(),
             created,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wire_to_the_other_computer_needs_a_connection() {
+        let route = Route::ReceiveNewSpeaker {
+            play_on: "speaker".parse().unwrap(),
+        };
+        let started = Audio::new(None, SessionId(1)).start(&route, Settings::default());
+        assert_eq!(
+            started.err().as_deref(),
+            Some("not connected to the other computer")
+        );
     }
 }

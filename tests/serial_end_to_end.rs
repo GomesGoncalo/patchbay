@@ -12,8 +12,9 @@ use std::time::{Duration, Instant};
 
 use patchbay::capture::Timestamped;
 use patchbay::domain::SessionId;
+use patchbay::platform::{Current, Host};
 use patchbay::relay::Status;
-use patchbay::serial::{Baud, SerialPipe, device_command_here, virtual_port_command_here};
+use patchbay::serial::{Baud, SerialPipe};
 
 const SESSION: SessionId = SessionId(3);
 
@@ -51,7 +52,7 @@ fn bytes_flow_both_ways_and_the_virtual_port_is_removed() {
     let mirrored: PathBuf = dir.join("mirrored");
 
     // The fake hardware is itself a virtual port that this test holds.
-    let mut board = virtual_port_command_here(hardware.to_str().unwrap(), SESSION)
+    let mut board = Current::serial_virtual_port(hardware.to_str().unwrap(), SESSION)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -59,8 +60,8 @@ fn bytes_flow_both_ways_and_the_virtual_port_is_removed() {
     wait_until("the fake hardware", || hardware.exists());
 
     let pipe = SerialPipe::start(
-        device_command_here(hardware.to_str().unwrap(), Baud::default(), SESSION),
-        virtual_port_command_here(mirrored.to_str().unwrap(), SESSION),
+        Current::serial_device(hardware.to_str().unwrap(), Baud::default(), SESSION),
+        Current::serial_virtual_port(mirrored.to_str().unwrap(), SESSION),
     )
     .unwrap();
     wait_until("the virtual port", || mirrored.exists());

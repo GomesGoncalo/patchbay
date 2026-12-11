@@ -8,6 +8,7 @@ use super::pipeline::{self, Quality, VideoPipe};
 use crate::domain::SessionId;
 use crate::domain::{VideoSource, VideoTarget};
 use crate::linux::screen;
+use crate::linux::video::{self, Invocation};
 use crate::pipeline::{Route, Settings};
 use crate::platform::{Current, Host};
 use crate::process::output_within;
@@ -56,20 +57,13 @@ enum Place {
 
 impl Video {
     pub fn remote_devices(&self) -> VideoDevices {
-        list(self.script(Place::There, &list_script()))
+        list(self.script_there(&list_script()))
     }
 
     /// The command that runs `script` on the other computer.
     pub fn script_there(&self, script: &Script) -> Command {
         let args: Vec<&str> = script.args.iter().map(String::as_str).collect();
         self.shell.command(&bash_command(&script.body, &args))
-    }
-
-    fn script(&self, place: Place, script: &Script) -> Command {
-        match place {
-            Place::Here => Current::script(script),
-            Place::There => self.script_there(script),
-        }
     }
 
     fn ffmpeg(&self, place: Place, args: Vec<String>) -> Command {
@@ -79,47 +73,35 @@ impl Video {
         }
     }
 
+    /// The encoder command for `source`, on the computer `place`.
     fn encoder(
         &self,
         place: Place,
         source: &VideoSource,
         quality: Quality,
     ) -> Result<Command, String> {
-        let devices = match place {
-            Place::Here => Current::video_devices(),
-            Place::There => self.remote_devices(),
-        };
-        match source {
-            VideoSource::Camera(path) => {
-                let camera = devices
-                    .captures
-                    .iter()
-                    .find(|d| d.path == *path)
-                    .ok_or_else(|| format!("{path} is not plugged in"))?;
-                let args = pipeline::encode_args(path, camera.mjpeg, quality, self.session);
-                Ok(self.ffmpeg(place, args))
-            }
-            VideoSource::Screen(name) => {
-                let found = devices
-                    .screens
-                    .iter()
-                    .find(|s| s.name == *name)
-                    .ok_or_else(|| format!("there is no screen {name}"))?;
-                let script = screen::capture(found.desktop, name, quality, self.session);
-                Ok(self.script(place, &script))
+        match place {
+            Place::Here => Current::video_encoder(source, quality, self.session),
+            Place::There => {
+                let invocation =
+                    video::encoder(&self.remote_devices(), source, quality, self.session)?;
+                Ok(self.there(invocation))
             }
         }
     }
 
     fn decoder(&self, place: Place, target: VideoTarget, mirror: bool) -> Command {
-        match target {
-            VideoTarget::Camera(node) => {
-                self.ffmpeg(place, pipeline::decode_args(node, mirror, self.session))
-            }
-            VideoTarget::Window => {
-                let title = "patchbay: from the other computer";
-                self.script(place, &screen::window(title, mirror, self.session))
-            }
+        match place {
+            Place::Here => Current::video_decoder(target, mirror, self.session),
+            Place::There => self.there(video::decoder(target, mirror, self.session)),
+        }
+    }
+
+    /// The command that runs `invocation` on the other computer.
+    fn there(&self, invocation: Invocation) -> Command {
+        match invocation {
+            Invocation::Ffmpeg(args) => self.shell.command(&pipeline::remote_ffmpeg(&args)),
+            Invocation::Script(script) => self.script_there(&script),
         }
     }
 

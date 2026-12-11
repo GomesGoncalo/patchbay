@@ -9,3 +9,4 @@
 pub mod pactl;
 pub mod screen;
 pub mod udev;
+pub mod video;

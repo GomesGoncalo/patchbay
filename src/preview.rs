@@ -1,14 +1,13 @@
 //! A look at one of this computer's devices before wiring it: a level meter for
 //! an input, a window for a camera. Nothing is opened until asked for.
 
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU16, Ordering};
 
 use crate::domain::{CapturePath, SourceName};
-use crate::linux::pactl::AudioServer;
+use crate::platform::{Current, Host};
 use crate::process::Process;
-use crate::pulse::PulseRecorder;
 use crate::relay::{Player, Relay, Status, Timing};
 
 /// The loudest sample in a stretch of signed 16 bit audio.
@@ -53,7 +52,7 @@ impl Listening {
         let meter = Meter(Arc::clone(&loudest));
         let relay = Relay::start(
             Timing::default(),
-            move || PulseRecorder::open(&AudioServer::Local, &input),
+            move || Current::record_audio(&input),
             move || Ok(meter),
         );
         Self { relay, loudest }
@@ -68,36 +67,13 @@ impl Listening {
     }
 }
 
-fn player_args(capture: &CapturePath) -> Vec<String> {
-    let path = capture.to_string();
-    let title = "patchbay preview";
-    [
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-window_title",
-        title,
-        "-fflags",
-        "nobuffer",
-        "-f",
-        "v4l2",
-        "-i",
-        &path,
-    ]
-    .map(str::to_owned)
-    .to_vec()
-}
-
 /// A window showing a camera. Dropping it closes the window.
 pub struct Watching(Process);
 
 impl Watching {
     pub fn start(capture: &CapturePath) -> Result<Self, String> {
-        let mut command = Command::new("ffplay");
-        command
-            .args(player_args(capture))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null());
+        let mut command = Current::camera_preview(capture);
+        command.stdin(Stdio::null()).stdout(Stdio::null());
         Process::spawn(&mut command).map(Self)
     }
 
@@ -134,11 +110,5 @@ mod tests {
         // A tenth of full scale is -20 dB, two thirds of the way up.
         let tenth = meter_position(i16::MAX as u16 / 10);
         assert!((tenth - 2.0 / 3.0).abs() < 0.01, "{tenth}");
-    }
-
-    #[test]
-    fn the_preview_window_reads_the_chosen_device() {
-        let args = player_args(&"/dev/video2".parse().unwrap());
-        assert_eq!(args.last().map(String::as_str), Some("/dev/video2"));
     }
 }

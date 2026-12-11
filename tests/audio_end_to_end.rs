@@ -98,7 +98,7 @@ fn every_kind_of_audio_wire_runs_and_cleans_up() {
         pipeline.add(route).unwrap();
     }
 
-    let mut engine = Engine::new(Audio::new(local.clone(), local.clone(), session));
+    let mut engine = Engine::new(Audio::new(Some(local.clone()), session));
     engine.apply(&pipeline);
     std::thread::sleep(Duration::from_secs(1));
     let statuses = engine.statuses();
@@ -238,7 +238,7 @@ fn a_virtual_mic_stays_while_its_input_is_unplugged() {
             input: name.parse().unwrap(),
         })
         .unwrap();
-    let mut engine = Engine::new(Audio::new(server.clone(), server.clone(), session));
+    let mut engine = Engine::new(Audio::new(Some(server.clone()), session));
     engine.apply(&pipeline);
     wait_for_status(&engine, |s| *s == Status::Running);
     let created = modules_tagged(&server, &session.tag());

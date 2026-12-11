@@ -11,10 +11,9 @@ use std::time::{Duration, Instant};
 use patchbay::capture;
 use patchbay::domain::SessionId;
 use patchbay::domain::VideoNode;
+use patchbay::linux::video::{decode_args, encode_args};
 use patchbay::relay::Status;
-use patchbay::video::pipeline::{
-    PROGRESS_ARGS, Quality, VideoPipe, blank_args, decode_args, encode_args,
-};
+use patchbay::video::pipeline::{PROGRESS_ARGS, Quality, VideoPipe, blank_args};
 
 /// The real encoder's settings applied to `seconds` of a test pattern.
 fn encoder(seconds: u32, pace: &[&str]) -> Command {

@@ -8,6 +8,7 @@ use crate::audio::{Audio, AudioRoute};
 use crate::capture::Taps;
 use crate::clipboard::{self, ClipboardPipe};
 use crate::controller::{Connector, Inventory, Link, Scan};
+use crate::devices::{AudioInput, AudioOutput};
 use crate::domain::SessionId;
 use crate::domain::SshHost;
 use crate::engine::{Backend, Engine, Running};
@@ -36,7 +37,7 @@ pub struct SshConnector {
 impl SshConnector {
     pub fn new(askpass: Option<PathBuf>, config_file: Option<PathBuf>, taps: Taps) -> Self {
         // Local wires never use the "remote" server or create anything on it.
-        let audio = Audio::new(AudioServer::Local, AudioServer::Local, new_session_id());
+        let audio = Audio::new(None, new_session_id());
         Self {
             askpass,
             config_file,
@@ -132,7 +133,7 @@ impl Backend for Media {
                 let there = self
                     .video
                     .script_there(&clipboard::script(self.video.session));
-                let here = Current::script(&clipboard::script(self.video.session));
+                let here = Current::clipboard(self.video.session);
                 ClipboardPipe::start(here, there).map(Carrier::Clipboard)
             }
         }
@@ -146,14 +147,33 @@ fn new_session_id() -> SessionId {
     SessionId(nanos ^ std::process::id().rotate_left(16))
 }
 
-/// A server that cannot be queried is shown as having no devices.
-fn inventory(server: &AudioServer, video: VideoDevices, serial: Vec<SerialDevice>) -> Inventory {
+/// A computer whose audio cannot be queried is shown as having no devices.
+fn inventory(
+    audio: (
+        Result<Vec<AudioInput>, String>,
+        Result<Vec<AudioOutput>, String>,
+    ),
+    video: VideoDevices,
+    serial: Vec<SerialDevice>,
+) -> Inventory {
     Inventory {
-        inputs: pactl::list_inputs(server).unwrap_or_default(),
-        outputs: pactl::list_outputs(server).unwrap_or_default(),
+        inputs: audio.0.unwrap_or_default(),
+        outputs: audio.1.unwrap_or_default(),
         video,
         serial,
     }
+}
+
+fn remote_audio(
+    server: &AudioServer,
+) -> (
+    Result<Vec<AudioInput>, String>,
+    Result<Vec<AudioOutput>, String>,
+) {
+    (
+        pactl::list_inputs(server).map_err(|e| e.to_string()),
+        pactl::list_outputs(server).map_err(|e| e.to_string()),
+    )
 }
 
 impl Connector for SshConnector {
@@ -176,7 +196,7 @@ impl Connector for SshConnector {
         pactl::remove_stale(&remote).map_err(|e| e.to_string())?;
         let media = Media {
             taps: self.taps.clone(),
-            audio: Audio::new(AudioServer::Local, remote, session.id()),
+            audio: Audio::new(Some(remote.clone()), session.id()),
             video: Video {
                 shell: session.shell(),
                 session: session.id(),
@@ -213,7 +233,7 @@ impl Connector for SshConnector {
     fn local_scan(&mut self) -> Scan {
         Box::new(|| {
             inventory(
-                &AudioServer::Local,
+                (Current::audio_inputs(), Current::audio_outputs()),
                 Current::video_devices(),
                 Current::serial_devices(),
             )
@@ -230,7 +250,13 @@ impl Link for SshLink {
         let video = self.engine.backend().video.clone();
         let serial = self.engine.backend().serial.clone();
         let audio = self.session.audio_server();
-        Box::new(move || inventory(&audio, video.remote_devices(), serial.remote_devices()))
+        Box::new(move || {
+            inventory(
+                remote_audio(&audio),
+                video.remote_devices(),
+                serial.remote_devices(),
+            )
+        })
     }
 
     fn apply(&mut self, pipeline: &Pipeline) {

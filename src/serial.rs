@@ -14,6 +14,7 @@ use crate::capture::{self, Tap};
 use crate::domain::SessionId;
 use crate::linux::udev;
 use crate::pipeline::Route;
+use crate::platform::{Current, Host};
 use crate::process::Process;
 use crate::process::output_within;
 use crate::relay::Status;
@@ -215,7 +216,7 @@ fn local(program: &str, args: &[&str]) -> Command {
     command
 }
 
-pub fn device_command_here(port: &str, baud: Baud, session: SessionId) -> Command {
+pub(crate) fn device_command(port: &str, baud: Baud, session: SessionId) -> Command {
     let (rate, marker) = (baud.rate().to_string(), marker(session));
     local(
         "bash",
@@ -223,20 +224,20 @@ pub fn device_command_here(port: &str, baud: Baud, session: SessionId) -> Comman
     )
 }
 
-pub fn virtual_port_command_here(name: &str, session: SessionId) -> Command {
+pub(crate) fn virtual_port_command(name: &str, session: SessionId) -> Command {
     local(
         "python3",
         &["-c", VIRTUAL_PORT_SCRIPT, name, &marker(session)],
     )
 }
 
-/// The remote command line for [`device_command_here`].
+/// The remote command line for [`device_command`].
 pub fn remote_device(port: &SerialPort, baud: Baud, session: SessionId) -> String {
     let (port, rate) = (port.to_string(), baud.rate().to_string());
     bash_command(DEVICE_SCRIPT, &[&port, &rate, &marker(session)])
 }
 
-/// The remote command line for [`virtual_port_command_here`].
+/// The remote command line for [`virtual_port_command`].
 pub fn remote_virtual_port(name: &str, session: SessionId) -> String {
     format!(
         "exec python3 -c {} {} {}",
@@ -337,13 +338,13 @@ impl Serial {
                 }
                 let there = remote_virtual_port(&port.virtual_name(), self.session);
                 SerialPipe::start(
-                    device_command_here(&port.to_string(), baud, self.session),
+                    Current::serial_device(&port.to_string(), baud, self.session),
                     self.shell.command(&there),
                 )
             }
             Route::ReceiveSerial { port } => SerialPipe::start(
                 self.shell.command(&remote_device(port, baud, self.session)),
-                virtual_port_command_here(&port.virtual_name(), self.session),
+                Current::serial_virtual_port(&port.virtual_name(), self.session),
             ),
             _ => Err("not a serial route".into()),
         }
