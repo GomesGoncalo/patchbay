@@ -3,10 +3,15 @@
 
 #![allow(clippy::unwrap_used)]
 
-use std::path::PathBuf;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use lanaudio::serial::{
+    Baud, SerialPipe, device_command_here, remote_virtual_port, virtual_port_command_here,
+};
 use lanaudio::server::{self, Label, SessionId};
 use lanaudio::ssh::{Options, Session};
 
@@ -17,6 +22,14 @@ fn options() -> Options {
         session: SessionId(std::process::id()),
         askpass: None,
         config_file: Some(PathBuf::from(config)),
+    }
+}
+
+fn wait_for(path: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !path.exists() {
+        assert!(Instant::now() < deadline, "{path:?} never appeared");
+        thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -40,4 +53,59 @@ fn devices_created_over_ssh_vanish_on_disconnect() {
         .unwrap();
     let listing = String::from_utf8_lossy(&listing.stdout);
     assert!(!listing.contains(&options.session.tag()), "{listing}");
+}
+
+/// The scripts must survive being quoted through SSH. A pseudo-terminal made
+/// over SSH stands in for the serial hardware, then the real wire opens it.
+#[test]
+#[ignore = "needs an SSH server"]
+fn serial_scripts_work_over_ssh() {
+    let mut options = options();
+    options.session = SessionId(std::process::id().wrapping_add(1));
+    let session = Session::open(&options).unwrap();
+    let dir = std::env::temp_dir().join(format!("lanaudio-ssh-serial-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (there, here) = (dir.join("there"), dir.join("here"));
+
+    let mut fake_hardware = session
+        .shell()
+        .command(&remote_virtual_port(there.to_str().unwrap(), session.id()))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_for(&there);
+    let wire = SerialPipe::start(
+        device_command_here(there.to_str().unwrap(), Baud::default(), session.id()),
+        virtual_port_command_here(here.to_str().unwrap(), session.id()),
+    )
+    .unwrap();
+    wait_for(&here);
+    thread::sleep(Duration::from_millis(500));
+
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&here)
+        .unwrap()
+        .write_all(b"ping")
+        .unwrap();
+    let mut received = [0; 4];
+    fake_hardware
+        .stdout
+        .take()
+        .unwrap()
+        .read_exact(&mut received)
+        .unwrap();
+    assert_eq!(&received, b"ping");
+
+    drop(wire);
+    // Disconnecting must kill what was started over there.
+    drop(session);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while fake_hardware.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "left a process running");
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!there.exists(), "left the virtual port behind");
+    let _ = std::fs::remove_dir_all(dir);
 }
