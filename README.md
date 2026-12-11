@@ -57,6 +57,10 @@ for an input, and **Preview** opens a window for a camera on this computer (this
 needs `ffplay`). Nothing is opened until you ask, and the preview closes when you
 click a card again.
 
+For text that stays sharp, select the wire and pick **Native** quality, which
+sends the screen at its own resolution. It uses about 20 Mbit/s, so it wants a
+wired network or good Wi-Fi.
+
 ## Mirrored video
 
 Select a video wire and tick **Mirror** to flip it left to right, for programs

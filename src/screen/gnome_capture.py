@@ -1,5 +1,6 @@
 # Records one GNOME screen as H.264 in MPEG-TS on standard output.
 # Arguments: connector name, width, height, kbit per second, a tag for cleanup.
+# A width of 0 keeps the screen's own size.
 #
 # Mutter hands out the screen as a PipeWire stream for as long as this process
 # stays on the session bus, so nothing needs undoing when it dies.
@@ -31,11 +32,12 @@ def fail(why):
 
 def record(_bus, _sender, _path, _interface, _signal, parameters):
     (node,) = parameters.unpack()
+    size = f",width={width},height={height}" if width else ""
     pipeline = (
         f"pipewiresrc path={node} do-timestamp=true keepalive-time={1000 // FPS} "
         f"! videorate ! video/x-raw,framerate={FPS}/1 "
         f"! videoconvert ! videoscale "
-        f"! video/x-raw,format=I420,width={width},height={height},pixel-aspect-ratio=1/1 "
+        f"! video/x-raw,format=I420{size},pixel-aspect-ratio=1/1 "
         f"! x264enc tune=zerolatency speed-preset=ultrafast bitrate={kbit} key-int-max={FPS} "
         f"! mpegtsmux alignment=7 ! fdsink fd=1"
     )

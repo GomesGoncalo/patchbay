@@ -18,24 +18,27 @@ pub enum Quality {
     #[default]
     Medium,
     High,
+    /// The source's own resolution, which keeps text on a screen sharp.
+    Native,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Format {
-    pub width: u32,
-    pub height: u32,
+    /// Width and height to scale to; `None` leaves the source's.
+    pub size: Option<(u32, u32)>,
     pub fps: u32,
     pub kbit_per_second: u32,
 }
 
 impl Quality {
-    pub const ALL: [Self; 3] = [Self::Low, Self::Medium, Self::High];
+    pub const ALL: [Self; 4] = [Self::Low, Self::Medium, Self::High, Self::Native];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Low => "low",
             Self::Medium => "medium",
             Self::High => "high",
+            Self::Native => "native",
         }
     }
 
@@ -44,14 +47,14 @@ impl Quality {
     }
 
     pub fn format(self) -> Format {
-        let (width, height, kbit_per_second) = match self {
-            Self::Low => (640, 480, 1_000),
-            Self::Medium => (1280, 720, 4_000),
-            Self::High => (1920, 1080, 8_000),
+        let (size, kbit_per_second) = match self {
+            Self::Low => (Some((640, 480)), 1_000),
+            Self::Medium => (Some((1280, 720)), 4_000),
+            Self::High => (Some((1920, 1080)), 8_000),
+            Self::Native => (None, 20_000),
         };
         Format {
-            width,
-            height,
+            size,
             fps: 30,
             kbit_per_second,
         }
@@ -148,14 +151,12 @@ pub fn encode_args(
     if mjpeg {
         args.extend(strings(&["-input_format", "mjpeg"]));
     }
-    args.extend([
-        "-framerate".into(),
-        f.fps.to_string(),
-        "-video_size".into(),
-        format!("{}x{}", f.width, f.height),
-        "-i".into(),
-        capture.to_string(),
-    ]);
+    args.extend(["-framerate".into(), f.fps.to_string()]);
+    // Without a size the device picks its default.
+    if let Some((width, height)) = f.size {
+        args.extend(["-video_size".into(), format!("{width}x{height}")]);
+    }
+    args.extend(["-i".into(), capture.to_string()]);
     args.extend(strings(&[
         "-an",
         "-c:v",
@@ -318,6 +319,12 @@ mod tests {
     fn mjpeg_is_only_requested_when_supported() {
         let args = encode_args(&capture(0), false, Quality::Low, SESSION);
         assert!(!args.contains(&"-input_format".to_owned()));
+    }
+
+    #[test]
+    fn native_quality_leaves_the_size_to_the_device() {
+        let args = encode_args(&capture(0), false, Quality::Native, SESSION);
+        assert!(!args.contains(&"-video_size".to_owned()));
     }
 
     #[test]

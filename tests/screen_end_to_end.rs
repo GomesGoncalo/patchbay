@@ -37,13 +37,13 @@ fn running() -> String {
         .collect()
 }
 
-fn recorder() -> Command {
+fn recorder(quality: Quality) -> Command {
     let screen = local_devices().screens.into_iter().next().unwrap();
     println!("recording {} ({:?})", screen.name, screen.desktop);
     bash(&screen::capture(
         screen.desktop,
         &screen.name,
-        Quality::Medium,
+        quality,
         session(),
     ))
 }
@@ -72,7 +72,7 @@ fn a_screen_can_be_recorded_and_nothing_stays_behind() {
         .args(["-loglevel", "error", "-probesize", "4096", "-f", "mpegts"])
         .args(["-i", "-", "-f", "null", "-"])
         .stderr(Stdio::null());
-    let pipe = VideoPipe::start(recorder(), decoder).unwrap();
+    let pipe = VideoPipe::start(recorder(Quality::Medium), decoder).unwrap();
     wait_for(&pipe, &Status::Running);
     // It keeps going even though nothing on the screen moves.
     thread::sleep(Duration::from_secs(12));
@@ -81,12 +81,40 @@ fn a_screen_can_be_recorded_and_nothing_stays_behind() {
     assert_nothing_left();
 }
 
+/// Both test desktops are 1920x1080.
+#[test]
+#[ignore = "records the screen"]
+fn native_quality_keeps_the_screens_resolution() {
+    let file = std::env::temp_dir().join(format!("lanaudio-native-{}.ts", std::process::id()));
+    let mut decoder = Command::new("ffmpeg");
+    decoder
+        .args(["-loglevel", "error", "-probesize", "4096", "-f", "mpegts"])
+        .args(["-i", "-", "-c", "copy", "-f", "mpegts", "-y"])
+        .arg(&file);
+    let pipe = VideoPipe::start(recorder(Quality::Native), decoder).unwrap();
+    wait_for(&pipe, &Status::Running);
+    thread::sleep(Duration::from_secs(4));
+    drop(pipe);
+    let probe = Command::new("ffprobe")
+        .args(["-v", "error", "-show_entries", "stream=width,height"])
+        .args(["-of", "csv=p=0"])
+        .arg(&file)
+        .output()
+        .unwrap();
+    std::fs::remove_file(file).unwrap();
+    let size = String::from_utf8_lossy(&probe.stdout);
+    assert!(size.starts_with("1920,1080"), "{size:?}");
+    assert_nothing_left();
+}
+
 /// Needs sway, to close the window.
 #[test]
 #[ignore = "opens a window"]
 fn closing_the_window_stops_the_wire_without_an_error() {
     let window = bash(&screen::window("lanaudio test", true, session()));
-    let pipe = VideoPipe::start(recorder(), window).unwrap().into_window();
+    let pipe = VideoPipe::start(recorder(Quality::Medium), window)
+        .unwrap()
+        .into_window();
     wait_for(&pipe, &Status::Running);
     thread::sleep(Duration::from_secs(3));
     if let Ok(path) = std::env::var("LANAUDIO_TEST_SCREENSHOT") {

@@ -207,6 +207,7 @@ impl App {
             "480p · 1 Mbit/s",
             "720p · 4 Mbit/s",
             "1080p · 8 Mbit/s",
+            "Native · 20 Mbit/s",
         ]);
         quality.set_visible(false);
         let rates = Baud::ALL.map(|b| format!("{} baud", b.rate()));

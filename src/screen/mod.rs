@@ -59,10 +59,16 @@ record() {
   if [ "$desktop" = gnome ]; then
     exec "$python" -c "$gnome" "$screen" "$width" "$height" "$kbit" "comment=$tag"
   fi
+  if [ "$width" = 0 ]; then
+    # H.264 needs even dimensions.
+    filter="scale=trunc(iw/2)*2:trunc(ih/2)*2"
+  else
+    filter="scale=$width:$height:force_original_aspect_ratio=decrease:force_divisible_by=2"
+  fi
   # The odd program name lets the cleanup watchdog find it.
   exec -a "wf-recorder comment=$tag" wf-recorder -y -D -r 30 -o "$screen" \
     -c libx264 -x yuv420p \
-    -F "scale=$width:$height:force_original_aspect_ratio=decrease:force_divisible_by=2" \
+    -F "$filter" \
     -p preset=ultrafast -p tune=zerolatency -p g=30 \
     -p crf=23 -p "maxrate=${kbit}k" -p "bufsize=$((kbit / 4))k" \
     -m mpegts -f pipe:3 3>&1 >/dev/null
@@ -131,11 +137,13 @@ pub fn capture(
     session: SessionId,
 ) -> Script {
     let f = quality.format();
+    // Zero means the screen's own size.
+    let (width, height) = f.size.unwrap_or((0, 0));
     let args = vec![
         desktop.name().to_owned(),
         screen.to_string(),
-        f.width.to_string(),
-        f.height.to_string(),
+        width.to_string(),
+        height.to_string(),
         f.kbit_per_second.to_string(),
         session.tag(),
         GNOME_CAPTURE.to_owned(),
