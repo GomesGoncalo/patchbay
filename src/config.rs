@@ -1,0 +1,212 @@
+//! What is remembered between runs: the host and the wires.
+
+use std::path::{Path, PathBuf};
+use std::{env, fs, io};
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::domain::{ParseError, SshHost};
+use crate::pipeline::{AddError, Pipeline, Route};
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Config {
+    pub host: Option<SshHost>,
+    pub pipeline: Pipeline,
+}
+
+#[derive(Debug, Error)]
+pub enum ConfigError {
+    #[error("cannot access the config file: {0}")]
+    Io(#[from] io::Error),
+    #[error("config file is not valid: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("config file is not valid: {0}")]
+    Value(#[from] ParseError),
+    #[error("config file is not valid: {0}")]
+    Wire(#[from] AddError),
+}
+
+#[derive(Serialize, Deserialize)]
+struct Stored {
+    host: Option<String>,
+    #[serde(default)]
+    routes: Vec<StoredRoute>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum StoredRoute {
+    SendInput { input: String },
+    ReceiveNewSpeaker { play_on: String },
+    MirrorOutput { remote: String, play_on: String },
+    SendVideo { capture: String, loopback: String },
+    ReceiveVideo { capture: String, loopback: String },
+}
+
+impl From<&Route> for StoredRoute {
+    fn from(route: &Route) -> Self {
+        match route {
+            Route::SendInput { input } => Self::SendInput {
+                input: input.to_string(),
+            },
+            Route::ReceiveNewSpeaker { play_on } => Self::ReceiveNewSpeaker {
+                play_on: play_on.to_string(),
+            },
+            Route::MirrorOutput { remote, play_on } => Self::MirrorOutput {
+                remote: remote.to_string(),
+                play_on: play_on.to_string(),
+            },
+            Route::SendVideo { capture, loopback } => Self::SendVideo {
+                capture: capture.to_string(),
+                loopback: loopback.to_string(),
+            },
+            Route::ReceiveVideo { capture, loopback } => Self::ReceiveVideo {
+                capture: capture.to_string(),
+                loopback: loopback.to_string(),
+            },
+        }
+    }
+}
+
+impl TryFrom<StoredRoute> for Route {
+    type Error = ParseError;
+
+    fn try_from(stored: StoredRoute) -> Result<Self, Self::Error> {
+        Ok(match stored {
+            StoredRoute::SendInput { input } => Self::SendInput {
+                input: input.parse()?,
+            },
+            StoredRoute::ReceiveNewSpeaker { play_on } => Self::ReceiveNewSpeaker {
+                play_on: play_on.parse()?,
+            },
+            StoredRoute::MirrorOutput { remote, play_on } => Self::MirrorOutput {
+                remote: remote.parse()?,
+                play_on: play_on.parse()?,
+            },
+            StoredRoute::SendVideo { capture, loopback } => Self::SendVideo {
+                capture: capture.parse()?,
+                loopback: loopback.parse()?,
+            },
+            StoredRoute::ReceiveVideo { capture, loopback } => Self::ReceiveVideo {
+                capture: capture.parse()?,
+                loopback: loopback.parse()?,
+            },
+        })
+    }
+}
+
+impl Config {
+    pub fn from_json(json: &str) -> Result<Self, ConfigError> {
+        let stored: Stored = serde_json::from_str(json)?;
+        let host = stored.host.map(|h| h.parse()).transpose()?;
+        let mut pipeline = Pipeline::default();
+        for route in stored.routes {
+            pipeline.add(route.try_into()?)?;
+        }
+        Ok(Self { host, pipeline })
+    }
+
+    pub fn to_json(&self) -> Result<String, ConfigError> {
+        let stored = Stored {
+            host: self.host.as_ref().map(ToString::to_string),
+            routes: self.pipeline.routes().iter().map(Into::into).collect(),
+        };
+        Ok(serde_json::to_string_pretty(&stored)?)
+    }
+
+    /// A missing file means a first run, not an error.
+    pub fn load(path: &Path) -> Result<Self, ConfigError> {
+        match fs::read_to_string(path) {
+            Ok(json) => Self::from_json(&json),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Writes to a temporary file first so a crash cannot leave half a config.
+    pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let temporary = path.with_extension("tmp");
+        fs::write(&temporary, self.to_json()?)?;
+        fs::rename(temporary, path)?;
+        Ok(())
+    }
+}
+
+/// `$XDG_CONFIG_HOME/lanaudio/config.json`, falling back to `~/.config`.
+pub fn default_path() -> Option<PathBuf> {
+    let base = env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|home| Path::new(&home).join(".config")))?;
+    Some(base.join("lanaudio/config.json"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::VideoNode;
+
+    fn sample() -> Config {
+        let mut pipeline = Pipeline::default();
+        for route in [
+            Route::SendInput {
+                input: "mic".parse().unwrap(),
+            },
+            Route::ReceiveNewSpeaker {
+                play_on: "hp".parse().unwrap(),
+            },
+            Route::MirrorOutput {
+                remote: "spk".parse().unwrap(),
+                play_on: "hp".parse().unwrap(),
+            },
+            Route::SendVideo {
+                capture: VideoNode(0),
+                loopback: VideoNode(4),
+            },
+            Route::ReceiveVideo {
+                capture: VideoNode(1),
+                loopback: VideoNode(5),
+            },
+        ] {
+            pipeline.add(route).unwrap();
+        }
+        Config {
+            host: Some("work-laptop".parse().unwrap()),
+            pipeline,
+        }
+    }
+
+    #[test]
+    fn every_kind_of_route_survives_a_round_trip() {
+        let config = sample();
+        let restored = Config::from_json(&config.to_json().unwrap()).unwrap();
+        assert_eq!(restored, config);
+    }
+
+    #[test]
+    fn hand_edited_bad_values_are_rejected() {
+        let bad_host = r#"{"host":"-oProxyCommand=x"}"#;
+        let bad_name = r#"{"host":null,"routes":[{"kind":"send_input","input":"a;b"}]}"#;
+        assert!(matches!(
+            Config::from_json(bad_host),
+            Err(ConfigError::Value(_))
+        ));
+        assert!(matches!(
+            Config::from_json(bad_name),
+            Err(ConfigError::Value(_))
+        ));
+    }
+
+    #[test]
+    fn saves_and_loads_and_treats_missing_as_empty() {
+        let dir = env::temp_dir().join(format!("lanaudio-config-test-{}", std::process::id()));
+        let path = dir.join("nested/config.json");
+        assert_eq!(Config::load(&path).unwrap(), Config::default());
+        sample().save(&path).unwrap();
+        assert_eq!(Config::load(&path).unwrap(), sample());
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
