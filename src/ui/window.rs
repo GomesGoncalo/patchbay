@@ -227,7 +227,6 @@ impl App {
         let rates = Baud::ALL.map(|b| format!("{} baud", b.rate()));
         let baud = gtk::DropDown::from_strings(&rates.each_ref().map(String::as_str));
         baud.set_visible(false);
-        footer.append(&info);
         footer.append(&delay_box);
         footer.append(&quality);
         let mirror = gtk::CheckButton::with_label("Mirror");
@@ -272,7 +271,16 @@ impl App {
         let view = adw::ToolbarView::new();
         view.add_top_bar(&header);
         view.set_content(Some(&toasts));
-        view.add_bottom_bar(&footer);
+        // The description goes above the controls, which for some wires need
+        // the whole width.
+        footer.set_halign(gtk::Align::End);
+        let bottom = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        info.set_margin_top(8);
+        info.set_margin_start(16);
+        info.set_margin_end(16);
+        bottom.append(&info);
+        bottom.append(&footer);
+        view.add_bottom_bar(&bottom);
 
         let window = adw::ApplicationWindow::builder()
             .application(application)
