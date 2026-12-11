@@ -39,7 +39,9 @@ Cameras and serial ports are remembered by identity (`/dev/v4l/by-id`,
 `/dev/serial/by-id`), so a wire stays with its device even if `/dev/video0` and
 `/dev/video2` swap.
 
-Your setup is saved automatically. **Save…** and **Load…** keep more than one.
+Your setup is saved automatically. To keep several, such as one for meetings
+and one for debugging a set-top box, save them under **Presets** and switch with
+one click. **Save…** and **Load…** do the same with files of your choosing.
 
 | Wire | What happens |
 |---|---|

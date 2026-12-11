@@ -13,12 +13,14 @@ use libadwaita::{self as adw, gtk};
 use gtk::{cairo, gdk, gio, glib};
 
 use super::model::{self, End, Port, Side};
+use super::presets_menu;
 use super::wire::Curve;
 use crate::config::{self, Config};
 use crate::controller::{Command, Connection, Controller, Snapshot};
 use crate::domain::SshHost;
 use crate::live::SshConnector;
 use crate::pipeline::{Delay, Pipeline, Route, Settings};
+use crate::presets::Presets;
 use crate::relay::Status;
 use crate::serial::Baud;
 use crate::video::pipeline::Quality;
@@ -264,6 +266,11 @@ impl App {
             },
         };
         app.wire_signals(&board);
+        // Without a usable config directory there is nowhere to keep presets.
+        if let Some(path) = &app.state.borrow().config_path {
+            let menu = presets_menu::button(Presets::beside(path), Rc::new(app.clone()));
+            header.pack_start(&menu);
+        }
         app.refresh();
         app.widgets.window.present();
         app.widgets.host.grab_focus();
@@ -604,17 +611,18 @@ impl App {
         );
     }
 
+    /// The config as it would be saved, including a host that has been typed
+    /// but not connected to yet.
+    fn config_to_save(&self) -> Config {
+        let mut config = self.state.borrow().config.clone();
+        if let Ok(host) = self.widgets.host.text().parse() {
+            config.host = Some(host);
+        }
+        config
+    }
+
     fn save_to(&self, path: &Path) {
-        let result = {
-            let state = self.state.borrow();
-            let mut config = state.config.clone();
-            // Include a host that has been typed but not connected to yet.
-            if let Ok(host) = self.widgets.host.text().parse() {
-                config.host = Some(host);
-            }
-            config.save(path)
-        };
-        match result {
+        match self.config_to_save().save(path) {
             Ok(()) => self.toast(&format!("Saved {}", path.display())),
             Err(e) => self.toast(&e.to_string()),
         }
@@ -951,6 +959,20 @@ impl App {
             let _ = cr.stroke();
             cr.set_dash(&[], 0.0);
         }
+    }
+}
+
+impl presets_menu::Window for App {
+    fn current_setup(&self) -> Config {
+        self.config_to_save()
+    }
+
+    fn use_setup(&self, setup: Config) {
+        self.use_config(setup);
+    }
+
+    fn report(&self, message: &str) {
+        self.toast(message);
     }
 }
 
