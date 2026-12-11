@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use crate::audio::{Audio, AudioRoute};
 use crate::pipeline::{Pipeline, Route, Settings};
 use crate::relay::Status;
+use crate::stats::Counters;
 
 /// Something that can bring a route to life.
 pub trait Backend {
@@ -16,6 +17,10 @@ pub trait Backend {
 
 pub trait Running {
     fn status(&self) -> Status;
+
+    fn counters(&self) -> Counters {
+        Counters::default()
+    }
 
     /// Mutes or unmutes without restarting. False if that is not possible.
     fn set_muted(&self, _muted: bool) -> bool {
@@ -138,6 +143,18 @@ impl<B: Backend> Engine<B> {
                 Status::Starting | Status::Stopped => active.failed_since = None,
             }
         }
+    }
+
+    /// The totals of the wires that are working.
+    pub fn counters(&self) -> Vec<(Route, Counters)> {
+        self.active
+            .iter()
+            .filter_map(|active| {
+                let running = active.running.as_ref().ok()?;
+                (running.status() == Status::Running)
+                    .then(|| (active.route.clone(), running.counters()))
+            })
+            .collect()
     }
 
     pub fn statuses(&self) -> Vec<(Route, Status)> {

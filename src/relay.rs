@@ -9,7 +9,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use crate::buffer::{FRAME_BYTES, LatencyBuffer, bytes_for_ms};
+use crate::buffer::{FRAME_BYTES, LatencyBuffer, SAMPLE_RATE, bytes_for_ms};
+use crate::stats::Counters;
 
 const CHUNK_MS: u32 = 10;
 
@@ -51,6 +52,7 @@ pub enum Status {
 struct State {
     buffer: LatencyBuffer,
     status: Status,
+    played_bytes: u64,
 }
 
 impl State {
@@ -107,6 +109,7 @@ impl Relay {
             state: Mutex::new(State {
                 buffer: LatencyBuffer::new(capacity),
                 status: Status::Starting,
+                played_bytes: 0,
             }),
             changed: Condvar::new(),
             muted: AtomicBool::new(false),
@@ -130,6 +133,17 @@ impl Relay {
 
     pub fn status(&self) -> Status {
         self.shared.lock().status.clone()
+    }
+
+    pub fn counters(&self) -> Counters {
+        let state = self.shared.lock();
+        let frames_ms = |frames: u64| frames * 1000 / u64::from(SAMPLE_RATE);
+        Counters {
+            bytes: state.played_bytes,
+            frames: 0,
+            queued_ms: frames_ms((state.buffer.len() / FRAME_BYTES) as u64),
+            dropped_ms: frames_ms(state.buffer.dropped_frames()),
+        }
     }
 
     /// Takes effect at once, without interrupting the stream.
@@ -185,6 +199,7 @@ fn play(shared: &Shared, mut player: impl Player, delay: usize) -> Result<(), St
         }
         player.write(&chunk[..n])?;
         let mut state = shared.lock();
+        state.played_bytes += n as u64;
         if state.status == Status::Starting {
             state.status = Status::Running;
         }

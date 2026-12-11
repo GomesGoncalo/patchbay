@@ -1,0 +1,252 @@
+//! How much is going through each wire.
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use crate::pipeline::Route;
+
+/// Running totals kept by a wire since it started.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Counters {
+    /// Bytes carried. For serial wires, those the device sent.
+    pub bytes: u64,
+    /// Video frames encoded.
+    pub frames: u64,
+    /// Audio waiting to be played, which is delay the wire is adding.
+    pub queued_ms: u64,
+    /// Audio thrown away to stop delay from building up.
+    pub dropped_ms: u64,
+}
+
+/// What a wire is doing now.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rates {
+    pub bits_per_second: f64,
+    pub frames_per_second: f64,
+    /// Audio was thrown away just now: the network is not keeping up.
+    pub dropping: bool,
+    pub totals: Counters,
+    pub uptime: Duration,
+}
+
+/// Long enough to smooth over bursts, short enough to feel live.
+const INTERVAL: Duration = Duration::from_secs(1);
+
+struct Track {
+    started: Instant,
+    since: Instant,
+    then: Counters,
+    rates: Option<Rates>,
+}
+
+impl Track {
+    fn new(now: Instant, totals: Counters) -> Self {
+        Self {
+            started: now,
+            since: now,
+            then: totals,
+            rates: None,
+        }
+    }
+}
+
+/// Turns successive totals into rates.
+#[derive(Default)]
+pub struct Meter(HashMap<Route, Track>);
+
+impl Meter {
+    /// Takes in the latest totals of every running wire.
+    pub fn update(&mut self, now: Instant, wires: &[(Route, Counters)]) {
+        self.0
+            .retain(|route, _| wires.iter().any(|(r, _)| r == route));
+        for (route, totals) in wires {
+            let track = self
+                .0
+                .entry(route.clone())
+                .or_insert_with(|| Track::new(now, *totals));
+            // Totals going backwards mean the wire was restarted.
+            if totals.bytes < track.then.bytes || totals.frames < track.then.frames {
+                *track = Track::new(now, *totals);
+                continue;
+            }
+            let elapsed = now.saturating_duration_since(track.since);
+            if elapsed < INTERVAL {
+                continue;
+            }
+            let per_second = |now: u64, then: u64| (now - then) as f64 / elapsed.as_secs_f64();
+            track.rates = Some(Rates {
+                bits_per_second: 8.0 * per_second(totals.bytes, track.then.bytes),
+                frames_per_second: per_second(totals.frames, track.then.frames),
+                dropping: totals.dropped_ms > track.then.dropped_ms,
+                totals: *totals,
+                uptime: now.saturating_duration_since(track.started),
+            });
+            track.since = now;
+            track.then = *totals;
+        }
+    }
+
+    /// `None` until a wire has been watched for a moment.
+    pub fn rates(&self, route: &Route) -> Option<Rates> {
+        self.0.get(route)?.rates
+    }
+}
+
+fn speed(bits_per_second: f64) -> String {
+    if bits_per_second >= 1e6 {
+        format!("{:.1} Mbit/s", bits_per_second / 1e6)
+    } else {
+        format!("{:.0} kbit/s", bits_per_second / 1e3)
+    }
+}
+
+fn amount(bytes: u64) -> String {
+    let bytes = bytes as f64;
+    if bytes >= 1e9 {
+        format!("{:.1} GB", bytes / 1e9)
+    } else if bytes >= 1e6 {
+        format!("{:.1} MB", bytes / 1e6)
+    } else {
+        format!("{:.1} kB", bytes / 1e3)
+    }
+}
+
+fn duration(time: Duration) -> String {
+    let seconds = time.as_secs();
+    match (seconds / 3600, seconds / 60 % 60, seconds % 60) {
+        (0, 0, s) => format!("{s}s"),
+        (0, m, s) => format!("{m}m {s:02}s"),
+        (h, m, _) => format!("{h}h {m:02}m"),
+    }
+}
+
+fn is_video(route: &Route) -> bool {
+    matches!(route, Route::SendVideo { .. } | Route::ReceiveVideo { .. })
+}
+
+fn is_serial(route: &Route) -> bool {
+    matches!(
+        route,
+        Route::SendSerial { .. } | Route::ReceiveSerial { .. }
+    )
+}
+
+/// A few words to put on the wire itself.
+pub fn short(route: &Route, rates: &Rates) -> String {
+    if is_video(route) {
+        format!(
+            "{} · {:.0} fps",
+            speed(rates.bits_per_second),
+            rates.frames_per_second
+        )
+    } else if rates.dropping {
+        format!("{} · dropping", speed(rates.bits_per_second))
+    } else {
+        speed(rates.bits_per_second)
+    }
+}
+
+/// Everything known, for the selected wire.
+pub fn long(route: &Route, rates: &Rates) -> String {
+    let speed = speed(rates.bits_per_second);
+    let total = amount(rates.totals.bytes);
+    let up = duration(rates.uptime);
+    if is_video(route) {
+        format!(
+            "{speed} · {:.0} fps · {total} carried · up {up}",
+            rates.frames_per_second
+        )
+    } else if is_serial(route) {
+        format!("{speed} · {total} from the device · up {up}")
+    } else {
+        format!(
+            "{speed} · {} ms buffered · {:.1} s dropped · up {up}",
+            rates.totals.queued_ms,
+            rates.totals.dropped_ms as f64 / 1000.0
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn video() -> Route {
+        Route::SendVideo {
+            source: "/dev/video0".parse().unwrap(),
+            target: crate::domain::VideoTarget::Window,
+        }
+    }
+
+    fn totals(bytes: u64, frames: u64) -> Counters {
+        Counters {
+            bytes,
+            frames,
+            ..Counters::default()
+        }
+    }
+
+    #[test]
+    fn rates_come_from_the_change_over_time() {
+        let mut meter = Meter::default();
+        let start = Instant::now();
+        meter.update(start, &[(video(), totals(0, 0))]);
+        meter.update(
+            start + Duration::from_millis(500),
+            &[(video(), totals(9, 9))],
+        );
+        assert_eq!(meter.rates(&video()), None, "too soon to say");
+        meter.update(
+            start + Duration::from_secs(2),
+            &[(video(), totals(1_000_000, 60))],
+        );
+        let rates = meter.rates(&video()).unwrap();
+        assert_eq!(short(&video(), &rates), "4.0 Mbit/s · 30 fps");
+        assert_eq!(
+            long(&video(), &rates),
+            "4.0 Mbit/s · 30 fps · 1.0 MB carried · up 2s"
+        );
+    }
+
+    #[test]
+    fn a_restarted_or_removed_wire_starts_over() {
+        let mut meter = Meter::default();
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        meter.update(at(0), &[(video(), totals(0, 0))]);
+        meter.update(at(1), &[(video(), totals(500, 5))]);
+        assert!(meter.rates(&video()).is_some());
+        meter.update(at(2), &[(video(), totals(10, 1))]);
+        assert_eq!(meter.rates(&video()), None);
+        meter.update(at(3), &[]);
+        assert_eq!(meter.rates(&video()), None);
+    }
+
+    #[test]
+    fn audio_says_when_it_is_dropping() {
+        let route = Route::SendInput {
+            input: "mic".parse().unwrap(),
+        };
+        let rates = Rates {
+            bits_per_second: 1_536_000.0,
+            frames_per_second: 0.0,
+            dropping: false,
+            totals: Counters {
+                queued_ms: 20,
+                dropped_ms: 1500,
+                ..Counters::default()
+            },
+            uptime: Duration::from_secs(3723),
+        };
+        assert_eq!(short(&route, &rates), "1.5 Mbit/s");
+        let struggling = Rates {
+            dropping: true,
+            ..rates
+        };
+        assert_eq!(short(&route, &struggling), "1.5 Mbit/s · dropping");
+        assert_eq!(
+            long(&route, &rates),
+            "1.5 Mbit/s · 20 ms buffered · 1.5 s dropped · up 1h 02m"
+        );
+    }
+}

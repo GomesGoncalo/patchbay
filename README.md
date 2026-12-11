@@ -75,6 +75,12 @@ and starts your wires as soon as it opens. Because that happens without the
 usual question, it asks once when you turn it on. If logging in needs a
 password, you are still prompted for it.
 
+## Stats
+
+Working wires carry a small label with their bitrate, plus the frame rate for
+video. An audio wire says **dropping** when the network can't keep up. Select a wire for the details, including how much it has
+carried, how long it has been up, and any audio dropped to keep the delay down.
+
 ## Screenshots, clips and serial logs
 
 Select a running video wire and press **Screenshot**, or **Record** and later

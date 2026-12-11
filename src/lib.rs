@@ -21,6 +21,7 @@ pub mod screen;
 pub mod serial;
 pub mod server;
 pub mod ssh;
+pub mod stats;
 pub mod udev;
 pub mod ui;
 pub mod video;

@@ -13,6 +13,7 @@ use crate::process::Process;
 use crate::relay::Status;
 use crate::remote::quote;
 use crate::server::SessionId;
+use crate::stats::Counters;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum Quality {
@@ -291,6 +292,18 @@ impl VideoPipe {
             window: false,
             tap,
         })
+    }
+
+    pub fn counters(&self) -> Counters {
+        Counters {
+            bytes: self.tap.total(),
+            frames: self
+                .frames
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .count,
+            ..Counters::default()
+        }
     }
 
     /// Where the video passing through can be saved from.

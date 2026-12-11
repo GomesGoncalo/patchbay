@@ -7,6 +7,7 @@ use crate::pipeline::{Route, Settings};
 use crate::pulse::{PulsePlayer, PulseRecorder};
 use crate::relay::{Relay, Status, Timing};
 use crate::server::{self, AudioServer, Label, SessionId, VirtualMic, VirtualSpeaker};
+use crate::stats::Counters;
 
 enum Created {
     Mic(VirtualMic),
@@ -23,6 +24,10 @@ pub struct AudioRoute {
 impl Running for AudioRoute {
     fn status(&self) -> Status {
         self.relay.status()
+    }
+
+    fn counters(&self) -> Counters {
+        self.relay.counters()
     }
 
     fn set_muted(&self, muted: bool) -> bool {

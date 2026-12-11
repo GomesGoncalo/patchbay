@@ -2,11 +2,12 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::f64::consts::FRAC_PI_2;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use libadwaita::prelude::*;
 use libadwaita::{self as adw, gtk};
@@ -26,6 +27,7 @@ use crate::presets::Presets;
 use crate::preview::{Listening, Watching};
 use crate::relay::Status;
 use crate::serial::Baud;
+use crate::stats::{self, Meter};
 use crate::video::pipeline::Quality;
 
 const CLICK_TOLERANCE: f64 = 10.0;
@@ -55,6 +57,7 @@ struct State {
     connect_when_ready: bool,
     /// For saving what goes through running wires.
     taps: Taps,
+    meter: Meter,
 }
 
 enum Preview {
@@ -304,6 +307,7 @@ impl App {
                 preview: None,
                 connect_when_ready,
                 taps,
+                meter: Meter::default(),
             })),
             widgets: Widgets {
                 window,
@@ -501,7 +505,11 @@ impl App {
                 {
                     app.toast(e);
                 }
-                app.state.borrow_mut().snapshot = snapshot;
+                {
+                    let mut state = app.state.borrow_mut();
+                    state.meter.update(Instant::now(), &snapshot.counters);
+                    state.snapshot = snapshot;
+                }
                 app.pin_devices();
                 app.refresh();
                 app.connect_on_start_if_due();
@@ -1195,6 +1203,9 @@ impl App {
                     wire.push_str("  [muted]");
                 }
                 let mut info = format!("{wire}  ({status})");
+                if let Some(rates) = state.meter.rates(route) {
+                    info = format!("{info}\n{}", stats::long(route, &rates));
+                }
                 if let Some(path) = model::virtual_port_path(route) {
                     info = format!("{info}\nVirtual port: {path}");
                 }
@@ -1289,6 +1300,14 @@ impl App {
             cr.set_dash(&[], 0.0);
             arrow_head(cr, curve, End::To(route.inlet()).side());
         }
+        // Drawn after all the wires, so no wire crosses out another's numbers.
+        for route in state.config.pipeline.routes() {
+            if let Some(curve) = self.curve(&state, route, width)
+                && let Some(rates) = state.meter.rates(route)
+            {
+                label(cr, curve.point(0.5), &stats::short(route, &rates));
+            }
+        }
 
         if let (Some(picked), Some((x, y))) = (&state.picked, state.pointer)
             && let Some(start) = self.height_of(&state, picked)
@@ -1320,6 +1339,38 @@ impl presets_menu::Window for App {
     fn report(&self, message: &str) {
         self.toast(message);
     }
+}
+
+/// Small text on a pill, readable on light and dark themes alike.
+fn label(cr: &cairo::Context, (x, y): (f64, f64), text: &str) {
+    cr.set_font_size(11.0);
+    // Without a measurement there is nowhere to put it; try again next frame.
+    let Ok(size) = cr.text_extents(text) else {
+        return;
+    };
+    let (width, height) = (size.width() + 12.0, 18.0);
+    let (left, top, radius) = (x - width / 2.0, y - height / 2.0, height / 2.0);
+    cr.new_sub_path();
+    cr.arc(
+        left + width - radius,
+        top + radius,
+        radius,
+        -FRAC_PI_2,
+        FRAC_PI_2,
+    );
+    cr.arc(
+        left + radius,
+        top + radius,
+        radius,
+        FRAC_PI_2,
+        3.0 * FRAC_PI_2,
+    );
+    cr.close_path();
+    cr.set_source_rgba(0.15, 0.15, 0.17, 0.85);
+    let _ = cr.fill();
+    cr.set_source_rgb(1.0, 1.0, 1.0);
+    cr.move_to(left + 6.0, top + 13.0);
+    let _ = cr.show_text(text);
 }
 
 fn is_video(route: &Route) -> bool {

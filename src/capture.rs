@@ -21,6 +21,7 @@ const KEPT_BYTES: usize = 8 * 1024 * 1024;
 #[derive(Default)]
 struct State {
     recent: VecDeque<u8>,
+    total: u64,
     recording: Option<(Box<dyn Write + Send>, PathBuf)>,
 }
 
@@ -35,6 +36,7 @@ impl Tap {
 
     fn feed(&self, data: &[u8]) {
         let mut state = self.lock();
+        state.total += data.len() as u64;
         state.recent.extend(data);
         let excess = state.recent.len().saturating_sub(KEPT_BYTES);
         state.recent.drain(..excess);
@@ -61,6 +63,11 @@ impl Tap {
 
     pub fn recording(&self) -> Option<PathBuf> {
         self.lock().recording.as_ref().map(|(_, path)| path.clone())
+    }
+
+    /// How many bytes have gone through.
+    pub fn total(&self) -> u64 {
+        self.lock().total
     }
 
     /// The last few seconds that went through.
@@ -285,6 +292,7 @@ mod tests {
         tap.feed(b" after");
         assert_eq!(file.text(), "during");
         assert_eq!(tap.recent(), b"before during after");
+        assert_eq!(tap.total(), 19);
         assert_eq!(tap.stop(), None);
     }
 

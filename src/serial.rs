@@ -16,6 +16,7 @@ use crate::relay::Status;
 use crate::remote::{bash_command, quote};
 use crate::server::SessionId;
 use crate::ssh::RemoteShell;
+use crate::stats::Counters;
 use crate::udev;
 
 /// Where to open a serial device: preferably a udev link, which keeps pointing
@@ -272,6 +273,13 @@ impl SerialPipe {
             virtual_port: virtual_process,
             tap,
         })
+    }
+
+    pub fn counters(&self) -> Counters {
+        Counters {
+            bytes: self.tap.total(),
+            ..Counters::default()
+        }
     }
 
     /// Where what the device says can be logged from.

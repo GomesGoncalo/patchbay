@@ -11,6 +11,7 @@ use crate::engine::retry_delay;
 use crate::pipeline::{Direction, Pipeline, Route};
 use crate::relay::Status;
 use crate::serial::SerialDevice;
+use crate::stats::Counters;
 use crate::video::devices::VideoDevices;
 
 const TICK: Duration = Duration::from_millis(500);
@@ -43,6 +44,8 @@ pub struct Snapshot {
     /// Empty unless connected.
     pub remote: Inventory,
     pub routes: Vec<(Route, Status)>,
+    /// Totals of the working wires.
+    pub counters: Vec<(Route, Counters)>,
 }
 
 #[derive(Debug)]
@@ -68,6 +71,9 @@ pub trait Connector {
     fn apply_local(&mut self, pipeline: &Pipeline);
     fn retry_local(&mut self, now: Instant);
     fn local_routes(&self) -> Vec<(Route, Status)>;
+    fn local_counters(&self) -> Vec<(Route, Counters)> {
+        Vec::new()
+    }
 }
 
 /// An established connection. Dropping it must clean everything up.
@@ -77,6 +83,9 @@ pub trait Link {
     fn apply(&mut self, pipeline: &Pipeline);
     fn retry_failed(&mut self, now: Instant);
     fn routes(&self) -> Vec<(Route, Status)>;
+    fn counters(&self) -> Vec<(Route, Counters)> {
+        Vec::new()
+    }
 }
 
 /// Whether trying again without asking the user anything is pointless.
@@ -221,10 +230,13 @@ impl<C: Connector> Core<C> {
 
     fn refresh_routes(&mut self) {
         let mut routes = self.connector.local_routes();
+        let mut counters = self.connector.local_counters();
         if let Some(link) = &self.link {
             routes.extend(link.routes());
+            counters.extend(link.counters());
         }
         self.snapshot.routes = routes;
+        self.snapshot.counters = counters;
     }
 
     fn rescan(&mut self) {

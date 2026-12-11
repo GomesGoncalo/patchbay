@@ -14,6 +14,7 @@ use crate::relay::Status;
 use crate::serial::{self, Serial, SerialDevice, SerialPipe};
 use crate::server::{self, AudioServer, SessionId};
 use crate::ssh::{Login, Options, Session};
+use crate::stats::Counters;
 use crate::video::backend::{self, Video};
 use crate::video::devices::VideoDevices;
 use crate::video::pipeline::VideoPipe;
@@ -68,6 +69,14 @@ impl Running for Carrier {
             Self::Audio(route) => route.status(),
             Self::Video(pipe) => pipe.status(),
             Self::Serial(pipe) => pipe.status(),
+        }
+    }
+
+    fn counters(&self) -> Counters {
+        match self {
+            Self::Audio(route) => route.counters(),
+            Self::Video(pipe) => pipe.counters(),
+            Self::Serial(pipe) => pipe.counters(),
         }
     }
 
@@ -166,6 +175,10 @@ impl Connector for SshConnector {
         self.local.retry_failed(now);
     }
 
+    fn local_counters(&self) -> Vec<(Route, Counters)> {
+        self.local.counters()
+    }
+
     fn local_routes(&self) -> Vec<(Route, Status)> {
         self.local.statuses()
     }
@@ -197,6 +210,10 @@ impl Link for SshLink {
 
     fn retry_failed(&mut self, now: Instant) {
         self.engine.retry_failed(now);
+    }
+
+    fn counters(&self) -> Vec<(Route, Counters)> {
+        self.engine.counters()
     }
 
     fn routes(&self) -> Vec<(Route, Status)> {
