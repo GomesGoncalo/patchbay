@@ -10,6 +10,7 @@ pub mod domain;
 pub mod engine;
 pub mod live;
 pub mod pipeline;
+pub mod process;
 pub mod pulse;
 pub mod relay;
 pub mod remote;

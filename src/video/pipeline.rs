@@ -2,13 +2,10 @@
 //! other decodes into a virtual camera. Whichever is on the other computer runs
 //! there over SSH.
 
-use std::cell::RefCell;
-use std::io::{BufRead, BufReader, Read};
-use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::thread;
+use std::process::{Command, Stdio};
 
 use crate::domain::VideoNode;
+use crate::process::Process;
 use crate::relay::Status;
 use crate::remote::quote;
 use crate::server::SessionId;
@@ -150,64 +147,6 @@ pub fn remote_ffmpeg(args: &[String]) -> String {
     })
 }
 
-/// The last thing a process said on standard error.
-type LastLine = Arc<Mutex<String>>;
-
-fn follow(stderr: Option<impl Read + Send + 'static>) -> LastLine {
-    let last = LastLine::default();
-    if let Some(stderr) = stderr {
-        let last = Arc::clone(&last);
-        thread::spawn(move || {
-            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                *last.lock().unwrap_or_else(PoisonError::into_inner) = line;
-            }
-        });
-    }
-    last
-}
-
-struct Process {
-    child: RefCell<Child>,
-    said: LastLine,
-}
-
-impl Process {
-    fn spawn(command: &mut Command) -> Result<Self, String> {
-        let mut child = command
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("cannot start video: {e}"))?;
-        Ok(Self {
-            said: follow(child.stderr.take()),
-            child: RefCell::new(child),
-        })
-    }
-
-    /// Why it stopped, if it has.
-    fn failure(&self) -> Option<String> {
-        let status = match self.child.borrow_mut().try_wait() {
-            Ok(None) => return None,
-            Ok(Some(status)) => status.to_string(),
-            Err(e) => e.to_string(),
-        };
-        let said = self.said.lock().unwrap_or_else(PoisonError::into_inner);
-        Some(if said.is_empty() {
-            status
-        } else {
-            said.clone()
-        })
-    }
-}
-
-impl Drop for Process {
-    fn drop(&mut self) {
-        let child = self.child.get_mut();
-        // Fails only if it has already exited.
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-}
-
 /// A running video wire. Dropping it stops both processes.
 pub struct VideoPipe {
     encoder: Process,
@@ -218,10 +157,7 @@ impl VideoPipe {
     pub fn start(mut encoder: Command, mut decoder: Command) -> Result<Self, String> {
         let encoder = Process::spawn(encoder.stdin(Stdio::null()).stdout(Stdio::piped()))?;
         let encoded = encoder
-            .child
-            .borrow_mut()
-            .stdout
-            .take()
+            .take_stdout()
             .ok_or("cannot read from the video encoder")?;
         let decoder = Process::spawn(decoder.stdin(Stdio::from(encoded)).stdout(Stdio::null()))?;
         Ok(Self { encoder, decoder })
@@ -247,6 +183,7 @@ fn explain(encoder: Option<String>, decoder: Option<String>) -> Status {
 
 #[cfg(test)]
 mod tests {
+    use std::thread;
     use std::time::{Duration, Instant};
 
     use super::*;
