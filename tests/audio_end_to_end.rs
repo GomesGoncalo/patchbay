@@ -1,9 +1,14 @@
 //! Needs a running PulseAudio or PipeWire server:
-//! `cargo test -- --ignored`
+//! `cargo test -- --ignored --test-threads=1`
+
+#![allow(clippy::unwrap_used)]
 
 use std::time::{Duration, Instant};
 
+use lanaudio::audio::Audio;
 use lanaudio::buffer::bytes_for_ms;
+use lanaudio::engine::Engine;
+use lanaudio::pipeline::{Pipeline, Route};
 use lanaudio::pulse::{PulsePlayer, PulseRecorder};
 use lanaudio::relay::{Player, Recorder, Relay, Status, Timing};
 use lanaudio::server::{self, AudioServer, Label, SessionId};
@@ -67,4 +72,38 @@ fn tone_travels_from_a_virtual_speaker_to_a_virtual_mic() {
 
     assert_eq!(status, Status::Running);
     assert!(peak >= 4000, "only heard peak {peak}");
+}
+
+/// The local server stands in for the other computer too.
+#[test]
+#[ignore = "needs an audio server with an input and an output"]
+fn every_kind_of_audio_wire_runs_and_cleans_up() {
+    let local = AudioServer::Local;
+    let session = SessionId(std::process::id().wrapping_add(1));
+    let input = server::list_inputs(&local).unwrap().remove(0).name;
+    let output = server::list_outputs(&local).unwrap().remove(0).name;
+    let mut pipeline = Pipeline::default();
+    for route in [
+        Route::SendInput { input },
+        Route::ReceiveNewSpeaker {
+            play_on: output.clone(),
+        },
+        Route::MirrorOutput {
+            remote: output.clone(),
+            play_on: output,
+        },
+    ] {
+        pipeline.add(route).unwrap();
+    }
+
+    let mut engine = Engine::new(Audio::new(local.clone(), local.clone(), session));
+    engine.apply(&pipeline);
+    std::thread::sleep(Duration::from_secs(1));
+    let statuses = engine.statuses();
+    drop(engine);
+
+    for (route, status) in statuses {
+        assert_eq!(status, Status::Running, "{route:?}");
+    }
+    assert_eq!(server::remove_stale(&local).unwrap(), 0, "left modules");
 }

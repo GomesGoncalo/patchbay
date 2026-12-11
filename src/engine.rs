@@ -1,5 +1,6 @@
 //! Keeps the running routes matching the pipeline the user has drawn.
 
+use crate::audio::{Audio, AudioRoute};
 use crate::pipeline::{Pipeline, Route};
 use crate::relay::Status;
 
@@ -13,6 +14,14 @@ pub trait Backend {
 
 pub trait Running {
     fn status(&self) -> Status;
+}
+
+impl Backend for Audio {
+    type Running = AudioRoute;
+
+    fn start(&mut self, route: &Route) -> Result<AudioRoute, String> {
+        Audio::start(self, route)
+    }
 }
 
 pub struct Engine<B: Backend> {

@@ -1,5 +1,6 @@
 //! Route audio and video between this computer and another one over SSH.
 
+pub mod audio;
 pub mod buffer;
 pub mod config;
 pub mod devices;
