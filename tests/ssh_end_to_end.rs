@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use patchbay::domain::SessionId;
 use patchbay::linux::pactl::{self, Label};
-use patchbay::platform::{Current, Host};
+use patchbay::platform::{Current, SerialHost};
 use patchbay::serial::{Baud, SerialPipe, remote_virtual_port};
 use patchbay::ssh::{Login, Options, Session};
 

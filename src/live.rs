@@ -14,7 +14,7 @@ use crate::domain::SshHost;
 use crate::engine::{Backend, Engine, Running};
 use crate::linux::pactl::{self, AudioServer};
 use crate::pipeline::{Pipeline, Route, Settings, Volume};
-use crate::platform::{Current, Host};
+use crate::platform::{AudioHost, ClipboardHost, Current, SerialHost, VideoHost};
 use crate::relay::Status;
 use crate::serial::{Serial, SerialDevice, SerialPipe};
 use crate::ssh::{Login, Options, Session};

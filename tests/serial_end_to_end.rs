@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use patchbay::capture::Timestamped;
 use patchbay::domain::SessionId;
-use patchbay::platform::{Current, Host};
+use patchbay::platform::{Current, SerialHost};
 use patchbay::relay::Status;
 use patchbay::serial::{Baud, SerialPipe};
 

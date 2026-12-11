@@ -4,14 +4,13 @@ use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::Host;
+use super::{AudioHost, ClipboardHost, SerialHost, SystemHost, VideoHost};
 use crate::clipboard;
 use crate::devices::{AudioInput, AudioOutput};
 use crate::domain::{CapturePath, SessionId, SinkName, SourceName, VideoSource, VideoTarget};
 use crate::linux::pactl::{self, AudioServer};
 use crate::linux::video::{self, Invocation};
 use crate::pulse::{PulsePlayer, PulseRecorder};
-use crate::relay::{Player, Recorder};
 use crate::remote::Script;
 use crate::serial::{self, Baud, SerialDevice};
 use crate::video::backend;
@@ -32,14 +31,9 @@ fn run(invocation: Invocation) -> Command {
 
 pub struct Linux;
 
-impl Host for Linux {
-    fn video_devices() -> VideoDevices {
-        backend::list(Self::script(&backend::list_script()))
-    }
-
-    fn serial_devices() -> Vec<SerialDevice> {
-        serial::list(Self::script(&serial::list_script()))
-    }
+impl AudioHost for Linux {
+    type Recorder = PulseRecorder;
+    type Player = PulsePlayer;
 
     fn audio_inputs() -> Result<Vec<AudioInput>, String> {
         pactl::list_inputs(&AudioServer::Local).map_err(|e| e.to_string())
@@ -49,12 +43,18 @@ impl Host for Linux {
         pactl::list_outputs(&AudioServer::Local).map_err(|e| e.to_string())
     }
 
-    fn record_audio(source: &SourceName) -> Result<Box<dyn Recorder>, String> {
-        PulseRecorder::open(&AudioServer::Local, source).map(|r| Box::new(r) as Box<dyn Recorder>)
+    fn record_audio(source: &SourceName) -> Result<PulseRecorder, String> {
+        PulseRecorder::open(&AudioServer::Local, source)
     }
 
-    fn play_audio(sink: &SinkName) -> Result<Box<dyn Player>, String> {
-        PulsePlayer::open(&AudioServer::Local, sink).map(|p| Box::new(p) as Box<dyn Player>)
+    fn play_audio(sink: &SinkName) -> Result<PulsePlayer, String> {
+        PulsePlayer::open(&AudioServer::Local, sink)
+    }
+}
+
+impl VideoHost for Linux {
+    fn video_devices() -> VideoDevices {
+        backend::list(Self::script(&backend::list_script()))
     }
 
     fn video_encoder(
@@ -75,6 +75,12 @@ impl Host for Linux {
         command.args(video::preview_args(path));
         command
     }
+}
+
+impl SerialHost for Linux {
+    fn serial_devices() -> Vec<SerialDevice> {
+        serial::list(Self::script(&serial::list_script()))
+    }
 
     fn serial_device(port: &str, baud: Baud, session: SessionId) -> Command {
         serial::device_command(port, baud, session)
@@ -83,15 +89,15 @@ impl Host for Linux {
     fn serial_virtual_port(name: &str, session: SessionId) -> Command {
         serial::virtual_port_command(name, session)
     }
+}
 
+impl ClipboardHost for Linux {
     fn clipboard(session: SessionId) -> Command {
         Self::script(&clipboard::script(session))
     }
+}
 
-    fn runtime_directory() -> PathBuf {
-        env::var_os("XDG_RUNTIME_DIR").map_or_else(env::temp_dir, PathBuf::from)
-    }
-
+impl SystemHost for Linux {
     fn script(script: &Script) -> Command {
         let mut bash = Command::new("bash");
         bash.args(["-c", &script.body, "patchbay"])
@@ -102,6 +108,10 @@ impl Host for Linux {
     /// `~/Videos/patchbay`
     fn captures_directory() -> Option<PathBuf> {
         env::var_os("HOME").map(|home| Path::new(&home).join("Videos/patchbay"))
+    }
+
+    fn runtime_directory() -> PathBuf {
+        env::var_os("XDG_RUNTIME_DIR").map_or_else(env::temp_dir, PathBuf::from)
     }
 }
 

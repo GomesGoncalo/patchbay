@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU16, Ordering};
 
 use crate::domain::{CapturePath, SourceName};
-use crate::platform::{Current, Host};
+use crate::platform::{AudioHost, Current, VideoHost};
 use crate::process::Process;
 use crate::relay::{Player, Relay, Status, Timing};
 

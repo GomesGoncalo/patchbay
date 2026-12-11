@@ -17,7 +17,7 @@ use thiserror::Error;
 use crate::domain::SessionId;
 use crate::domain::SshHost;
 use crate::linux::pactl::AudioServer;
-use crate::platform::{Current, Host};
+use crate::platform::{Current, SystemHost};
 use crate::process::output_within;
 use crate::remote::{self, Capabilities, PROBE_SCRIPT, ProbeError};
 

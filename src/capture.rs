@@ -13,7 +13,7 @@ use std::{fs, thread};
 use libadwaita::glib;
 
 use crate::pipeline::Route;
-use crate::platform::{Current, Host};
+use crate::platform::{Current, SystemHost};
 
 /// How much of the past is kept for a screenshot: a few seconds of video, which
 /// is sure to include a whole frame to start decoding from.

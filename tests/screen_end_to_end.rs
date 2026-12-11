@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use patchbay::domain::SessionId;
 use patchbay::linux::screen;
-use patchbay::platform::{Current, Host};
+use patchbay::platform::{Current, VideoHost};
 use patchbay::relay::Status;
 use patchbay::remote::Script;
 use patchbay::video::pipeline::{Quality, VideoPipe};

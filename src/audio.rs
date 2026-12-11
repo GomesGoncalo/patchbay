@@ -6,7 +6,7 @@ use crate::domain::{SinkName, SourceName};
 use crate::engine::Running;
 use crate::linux::pactl::{self, AudioServer, Label, VirtualMic, VirtualSpeaker};
 use crate::pipeline::{Route, Settings, Volume};
-use crate::platform::{Current, Host};
+use crate::platform::{AudioHost, Current};
 use crate::pulse::{PulsePlayer, PulseRecorder};
 use crate::relay::{Player, Recorder, Relay, Stage, Status, Timing};
 use crate::stats::Counters;
@@ -18,6 +18,16 @@ enum Created {
 }
 
 impl Created {
+    /// Removes the virtual device from `server`. A failure is ignored: if the
+    /// connection is gone, the watchdog removes it.
+    fn remove(self, server: &AudioServer) {
+        let _ = match self {
+            Self::Mic(mic) => mic.remove(server),
+            Self::Speaker(speaker) => speaker.remove(server),
+            Self::Nothing => return,
+        };
+    }
+
     /// Whether the virtual device is worth keeping after the stream at `failed`
     /// broke: it is if the trouble is with the real device at the other end.
     fn survives(&self, failed: Stage) -> bool {
@@ -44,21 +54,47 @@ struct Ends {
     into: End<SinkName>,
 }
 
-fn record(end: End<SourceName>) -> Result<Box<dyn Recorder>, String> {
-    match end {
-        End::Here(source) => Current::record_audio(&source),
-        End::There(server, source) => {
-            PulseRecorder::open(&server, &source).map(|r| Box::new(r) as Box<dyn Recorder>)
+/// Records from one of the two places, which may be different kinds of thing.
+enum Mic {
+    Here(<Current as AudioHost>::Recorder),
+    There(PulseRecorder),
+}
+
+impl Recorder for Mic {
+    fn read(&mut self, buf: &mut [u8]) -> Result<(), String> {
+        match self {
+            Self::Here(recorder) => recorder.read(buf),
+            Self::There(recorder) => recorder.read(buf),
         }
     }
 }
 
-fn play(end: End<SinkName>) -> Result<Box<dyn Player>, String> {
-    match end {
-        End::Here(sink) => Current::play_audio(&sink),
-        End::There(server, sink) => {
-            PulsePlayer::open(&server, &sink).map(|p| Box::new(p) as Box<dyn Player>)
+/// Plays on one of the two places.
+enum Speaker {
+    Here(<Current as AudioHost>::Player),
+    There(PulsePlayer),
+}
+
+impl Player for Speaker {
+    fn write(&mut self, audio: &[u8]) -> Result<(), String> {
+        match self {
+            Self::Here(player) => player.write(audio),
+            Self::There(player) => player.write(audio),
         }
+    }
+}
+
+fn record(end: End<SourceName>) -> Result<Mic, String> {
+    match end {
+        End::Here(source) => Current::record_audio(&source).map(Mic::Here),
+        End::There(server, source) => PulseRecorder::open(&server, &source).map(Mic::There),
+    }
+}
+
+fn play(end: End<SinkName>) -> Result<Speaker, String> {
+    match end {
+        End::Here(sink) => Current::play_audio(&sink).map(Speaker::Here),
+        End::There(server, sink) => PulsePlayer::open(&server, &sink).map(Speaker::There),
     }
 }
 
@@ -125,14 +161,9 @@ impl Drop for AudioRoute {
         self.relay.stop();
         // Best effort: if the connection is gone, the watchdog removes it.
         let created = std::mem::replace(&mut self.created, Created::Nothing);
-        let (Some(remote), true) = (&self.remote, !matches!(created, Created::Nothing)) else {
-            return;
-        };
-        let _ = match created {
-            Created::Mic(mic) => mic.remove(remote),
-            Created::Speaker(speaker) => speaker.remove(remote),
-            Created::Nothing => Ok(()),
-        };
+        if let Some(remote) = &self.remote {
+            created.remove(remote);
+        }
     }
 }
 

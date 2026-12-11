@@ -10,7 +10,7 @@ use crate::domain::{VideoSource, VideoTarget};
 use crate::linux::screen;
 use crate::linux::video::{self, Invocation};
 use crate::pipeline::{Route, Settings};
-use crate::platform::{Current, Host};
+use crate::platform::{Current, VideoHost};
 use crate::process::output_within;
 use crate::remote::{Script, bash_command};
 use crate::ssh::RemoteShell;

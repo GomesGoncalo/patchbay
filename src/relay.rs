@@ -25,18 +25,6 @@ pub trait Player {
     fn write(&mut self, audio: &[u8]) -> Result<(), String>;
 }
 
-impl Recorder for Box<dyn Recorder> {
-    fn read(&mut self, buf: &mut [u8]) -> Result<(), String> {
-        (**self).read(buf)
-    }
-}
-
-impl Player for Box<dyn Player> {
-    fn write(&mut self, audio: &[u8]) -> Result<(), String> {
-        (**self).write(audio)
-    }
-}
-
 #[derive(Debug, Clone, Copy)]
 pub struct Timing {
     /// Most audio allowed to queue beyond the delay before it is dropped.

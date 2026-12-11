@@ -14,7 +14,7 @@ use crate::capture::{self, Tap};
 use crate::domain::SessionId;
 use crate::linux::udev;
 use crate::pipeline::Route;
-use crate::platform::{Current, Host};
+use crate::platform::{Current, SerialHost};
 use crate::process::Process;
 use crate::process::output_within;
 use crate::relay::Status;
