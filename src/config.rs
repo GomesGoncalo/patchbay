@@ -106,6 +106,7 @@ enum StoredRoute {
     ReceiveVideo { capture: String, loopback: String },
     SendSerial { port: String },
     ReceiveSerial { port: String },
+    ShareClipboard,
 }
 
 impl From<&Route> for StoredRoute {
@@ -139,6 +140,7 @@ impl From<&Route> for StoredRoute {
             Route::ReceiveSerial { port } => Self::ReceiveSerial {
                 port: port.to_string(),
             },
+            Route::ShareClipboard => Self::ShareClipboard,
         }
     }
 }
@@ -176,6 +178,7 @@ impl TryFrom<StoredRoute> for Route {
             StoredRoute::ReceiveSerial { port } => Self::ReceiveSerial {
                 port: port.parse()?,
             },
+            StoredRoute::ShareClipboard => Self::ShareClipboard,
         })
     }
 }
@@ -278,6 +281,7 @@ mod tests {
             Route::ReceiveSerial {
                 port: "ttyACM1".parse().unwrap(),
             },
+            Route::ShareClipboard,
         ] {
             pipeline.add(route).unwrap();
         }

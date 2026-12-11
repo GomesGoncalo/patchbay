@@ -4,6 +4,7 @@ pub mod askpass;
 pub mod audio;
 pub mod buffer;
 pub mod capture;
+pub mod clipboard;
 pub mod config;
 pub mod controller;
 pub mod devices;

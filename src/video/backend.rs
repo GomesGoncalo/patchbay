@@ -17,7 +17,7 @@ pub struct Video {
     pub remote_has_ffmpeg: bool,
 }
 
-fn local_script(script: &Script) -> Command {
+pub fn local_script(script: &Script) -> Command {
     let mut bash = Command::new("bash");
     bash.args(["-c", &script.body, "lanaudio"])
         .args(&script.args);
@@ -64,13 +64,16 @@ impl Video {
         list(self.script(Place::There, &list_script()))
     }
 
+    /// The command that runs `script` on the other computer.
+    pub fn script_there(&self, script: &Script) -> Command {
+        let args: Vec<&str> = script.args.iter().map(String::as_str).collect();
+        self.shell.command(&bash_command(&script.body, &args))
+    }
+
     fn script(&self, place: Place, script: &Script) -> Command {
         match place {
             Place::Here => local_script(script),
-            Place::There => {
-                let args: Vec<&str> = script.args.iter().map(String::as_str).collect();
-                self.shell.command(&bash_command(&script.body, &args))
-            }
+            Place::There => self.script_there(script),
         }
     }
 

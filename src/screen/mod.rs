@@ -119,7 +119,8 @@ pub struct Script {
     pub args: Vec<String>,
 }
 
-fn script(body: &str, args: Vec<String>) -> Script {
+/// A script that needs to reach the desktop.
+pub fn in_session(body: &str, args: Vec<String>) -> Script {
     Script {
         body: format!("{SESSION}{body}"),
         args,
@@ -127,7 +128,7 @@ fn script(body: &str, args: Vec<String>) -> Script {
 }
 
 pub fn list() -> Script {
-    script(LIST, vec![GNOME_LIST.to_owned()])
+    in_session(LIST, vec![GNOME_LIST.to_owned()])
 }
 
 pub fn capture(
@@ -148,13 +149,13 @@ pub fn capture(
         session.tag(),
         GNOME_CAPTURE.to_owned(),
     ];
-    script(CAPTURE, args)
+    in_session(CAPTURE, args)
 }
 
 pub fn window(title: &str, mirror: bool, session: SessionId) -> Script {
     // `null` is the filter that changes nothing.
     let filter = if mirror { MIRROR_FILTER } else { "null" };
-    script(
+    in_session(
         WINDOW,
         vec![title.to_owned(), session.tag(), filter.to_owned()],
     )

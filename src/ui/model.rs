@@ -22,7 +22,12 @@ pub enum End {
 impl End {
     pub fn side(&self) -> Side {
         match self {
-            Self::From(Outlet::LocalInput(_) | Outlet::LocalVideo(_) | Outlet::LocalSerial(_))
+            Self::From(
+                Outlet::LocalInput(_)
+                | Outlet::LocalVideo(_)
+                | Outlet::LocalSerial(_)
+                | Outlet::LocalClipboard,
+            )
             | Self::To(Inlet::LocalOutput(_) | Inlet::LocalView(_) | Inlet::LocalNewSerial) => {
                 Side::Here
             }
@@ -32,9 +37,12 @@ impl End {
                 | Outlet::RemoteVideo(_)
                 | Outlet::RemoteSerial(_),
             )
-            | Self::To(Inlet::RemoteNewMic | Inlet::RemoteView(_) | Inlet::RemoteNewSerial) => {
-                Side::There
-            }
+            | Self::To(
+                Inlet::RemoteNewMic
+                | Inlet::RemoteView(_)
+                | Inlet::RemoteNewSerial
+                | Inlet::RemoteClipboard,
+            ) => Side::There,
         }
     }
 }
@@ -143,6 +151,7 @@ pub fn title(end: &End, snapshot: &Snapshot) -> String {
         End::From(Outlet::LocalSerial(port)) => serial_label(&snapshot.local, port),
         End::From(Outlet::RemoteSerial(port)) => serial_label(&snapshot.remote, port),
         End::To(Inlet::LocalNewSerial | Inlet::RemoteNewSerial) => NEW_SERIAL.into(),
+        End::From(Outlet::LocalClipboard) | End::To(Inlet::RemoteClipboard) => "Clipboard".into(),
     }
 }
 
@@ -220,6 +229,11 @@ pub fn ports(side: Side, snapshot: &Snapshot, pipeline: &Pipeline) -> Vec<Port> 
                 let end = End::To(Inlet::LocalNewSerial);
                 port(end, NEW_SERIAL, "appears here as a serial port")
             });
+            let clipboard = port(
+                End::From(Outlet::LocalClipboard),
+                "Clipboard",
+                "share both ways",
+            );
             inputs
                 .chain(outputs)
                 .chain(sources)
@@ -227,6 +241,7 @@ pub fn ports(side: Side, snapshot: &Snapshot, pipeline: &Pipeline) -> Vec<Port> 
                 .chain(window)
                 .chain(serial_ports(&snapshot.local, Outlet::LocalSerial))
                 .chain(new_serial)
+                .chain([clipboard])
                 .collect()
         }
         Side::There => {
@@ -276,6 +291,11 @@ pub fn ports(side: Side, snapshot: &Snapshot, pipeline: &Pipeline) -> Vec<Port> 
                 .chain(sources)
                 .chain(new_serial)
                 .chain(serial_ports(&snapshot.remote, Outlet::RemoteSerial))
+                .chain([port(
+                    End::To(Inlet::RemoteClipboard),
+                    "Clipboard",
+                    "share both ways",
+                )])
                 .collect()
         }
     };
@@ -481,6 +501,10 @@ pub fn consequence(route: &Route, snapshot: &Snapshot) -> String {
             port.virtual_name(),
             serial_label(&snapshot.local, port)
         ),
+        Route::ShareClipboard => "Share the clipboard both ways: text copied on either \
+                                  computer can be pasted on the other. Passwords marked as \
+                                  sensitive are left out."
+            .to_owned(),
         Route::ReceiveSerial { port } => format!(
             "Open “{}” there and connect it to a new serial port here, at $XDG_RUNTIME_DIR/{}.",
             serial_label(&snapshot.remote, port),
@@ -529,7 +553,8 @@ mod tests {
     #[test]
     fn the_other_column_always_offers_new_virtual_devices() {
         let ports = ports(Side::There, &Snapshot::default(), &Pipeline::default());
-        assert_eq!(ports.len(), 2);
+        // A microphone, a speaker, and the clipboard.
+        assert_eq!(ports.len(), 3);
         assert!(ports.iter().all(|p| p.end.side() == Side::There));
     }
 
@@ -542,8 +567,9 @@ mod tests {
             })
             .unwrap();
         let ports = ports(Side::Here, &snapshot(), &pipeline);
-        assert_eq!(ports.len(), 2);
-        assert_eq!(ports[1].detail, "not available");
+        // The mic that is there, the clipboard, and the one that is gone.
+        assert_eq!(ports.len(), 3);
+        assert_eq!(ports[2].detail, "not available");
     }
 
     #[test]

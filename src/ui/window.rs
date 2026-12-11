@@ -786,7 +786,8 @@ impl App {
             selected,
             Some(Route::SendSerial { .. } | Route::ReceiveSerial { .. })
         );
-        let audio = selected.is_some() && !video && !serial;
+        let clipboard = selected == Some(&Route::ShareClipboard);
+        let audio = selected.is_some() && !video && !serial && !clipboard;
         self.widgets.delay_box.set_visible(audio);
         self.widgets.quality.set_visible(video);
         self.widgets.mirror.set_visible(video);

@@ -6,6 +6,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::audio::{Audio, AudioRoute};
 use crate::capture::Taps;
+use crate::clipboard::{self, ClipboardPipe};
 use crate::controller::{Connector, Inventory, Link};
 use crate::domain::SshHost;
 use crate::engine::{Backend, Engine, Running};
@@ -61,6 +62,7 @@ enum Carrier {
     Audio(AudioRoute),
     Video(VideoPipe),
     Serial(SerialPipe),
+    Clipboard(ClipboardPipe),
 }
 
 impl Running for Carrier {
@@ -69,6 +71,7 @@ impl Running for Carrier {
             Self::Audio(route) => route.status(),
             Self::Video(pipe) => pipe.status(),
             Self::Serial(pipe) => pipe.status(),
+            Self::Clipboard(pipe) => pipe.status(),
         }
     }
 
@@ -77,6 +80,7 @@ impl Running for Carrier {
             Self::Audio(route) => route.counters(),
             Self::Video(pipe) => pipe.counters(),
             Self::Serial(pipe) => pipe.counters(),
+            Self::Clipboard(pipe) => pipe.counters(),
         }
     }
 
@@ -84,7 +88,7 @@ impl Running for Carrier {
         // Video has to be restarted, to swap the camera for a black picture.
         match self {
             Self::Audio(route) => route.set_muted(muted),
-            Self::Video(_) | Self::Serial(_) => false,
+            Self::Video(_) | Self::Serial(_) | Self::Clipboard(_) => false,
         }
     }
 }
@@ -107,6 +111,13 @@ impl Backend for Media {
                 let pipe = self.serial.start(route, settings.baud)?;
                 self.taps.add(route, pipe.tap());
                 Ok(Carrier::Serial(pipe))
+            }
+            Route::ShareClipboard => {
+                let there = self
+                    .video
+                    .script_there(&clipboard::script(self.video.session));
+                let here = backend::local_script(&clipboard::script(self.video.session));
+                ClipboardPipe::start(here, there).map(Carrier::Clipboard)
             }
         }
     }

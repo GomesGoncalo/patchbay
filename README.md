@@ -81,6 +81,15 @@ Working wires carry a small label with their bitrate, plus the frame rate for
 video. An audio wire says **dropping** when the network can't keep up. Select a wire for the details, including how much it has
 carried, how long it has been up, and any audio dropped to keep the delay down.
 
+## Clipboard
+
+Wire **Clipboard** on one side to **Clipboard** on the other, and text copied on
+either computer can be pasted on the other. Nothing already on the clipboards is
+sent, only what you copy from then on. Text that a password manager marks as
+sensitive is left out, but not every program marks it, so remove the wire if you
+don't want something to reach the other computer. Both computers need
+`wl-clipboard`, and it works on sway and other wlroots desktops, not GNOME.
+
 ## Screenshots, clips and serial logs
 
 Select a running video wire and press **Screenshot**, or **Record** and later

@@ -133,7 +133,10 @@ fn is_serial(route: &Route) -> bool {
 
 /// A few words to put on the wire itself.
 pub fn short(route: &Route, rates: &Rates) -> String {
-    if is_video(route) {
+    if *route == Route::ShareClipboard {
+        // For the clipboard, frames counts the things copied across.
+        format!("{} copied", rates.totals.frames)
+    } else if is_video(route) {
         format!(
             "{} · {:.0} fps",
             speed(rates.bits_per_second),
@@ -151,7 +154,9 @@ pub fn long(route: &Route, rates: &Rates) -> String {
     let speed = speed(rates.bits_per_second);
     let total = amount(rates.totals.bytes);
     let up = duration(rates.uptime);
-    if is_video(route) {
+    if *route == Route::ShareClipboard {
+        format!("{} copied · {total} · up {up}", rates.totals.frames)
+    } else if is_video(route) {
         format!(
             "{speed} · {:.0} fps · {total} carried · up {up}",
             rates.frames_per_second
