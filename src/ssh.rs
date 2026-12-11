@@ -259,7 +259,6 @@ impl Session {
 fn start_master(ssh: &Ssh, askpass: Option<&Path>) -> io::Result<Child> {
     let mut command = ssh.command(&[
         "-M",
-        "-N",
         "-o",
         "ControlPersist=no",
         "-o",
@@ -275,8 +274,11 @@ fn start_master(ssh: &Ssh, askpass: Option<&Path>) -> io::Result<Child> {
             .env("SSH_ASKPASS_REQUIRE", "force")
             .env(ASKPASS_MARKER, "1");
     }
+    // The master runs `cat` on a pipe we hold and never write to. If we die,
+    // even by SIGKILL, the pipe closes, `cat` ends and ssh exits with it.
     command
-        .stdin(Stdio::null())
+        .arg("exec cat >/dev/null")
+        .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
