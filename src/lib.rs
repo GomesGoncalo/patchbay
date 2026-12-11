@@ -4,6 +4,7 @@ pub mod askpass;
 pub mod audio;
 pub mod buffer;
 pub mod config;
+pub mod controller;
 pub mod devices;
 pub mod domain;
 pub mod engine;
