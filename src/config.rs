@@ -113,13 +113,13 @@ impl From<&Route> for StoredRoute {
                 remote: remote.to_string(),
                 play_on: play_on.to_string(),
             },
-            Route::SendVideo { capture, loopback } => Self::SendVideo {
-                capture: capture.to_string(),
-                loopback: loopback.to_string(),
+            Route::SendVideo { source, target } => Self::SendVideo {
+                capture: source.to_string(),
+                loopback: target.to_string(),
             },
-            Route::ReceiveVideo { capture, loopback } => Self::ReceiveVideo {
-                capture: capture.to_string(),
-                loopback: loopback.to_string(),
+            Route::ReceiveVideo { source, target } => Self::ReceiveVideo {
+                capture: source.to_string(),
+                loopback: target.to_string(),
             },
             Route::SendSerial { port } => Self::SendSerial {
                 port: port.to_string(),
@@ -151,12 +151,12 @@ impl TryFrom<StoredRoute> for Route {
                 play_on: play_on.parse()?,
             },
             StoredRoute::SendVideo { capture, loopback } => Self::SendVideo {
-                capture: capture.parse()?,
-                loopback: loopback.parse()?,
+                source: capture.parse()?,
+                target: loopback.parse()?,
             },
             StoredRoute::ReceiveVideo { capture, loopback } => Self::ReceiveVideo {
-                capture: capture.parse()?,
-                loopback: loopback.parse()?,
+                source: capture.parse()?,
+                target: loopback.parse()?,
             },
             StoredRoute::SendSerial { port } => Self::SendSerial {
                 port: port.parse()?,
@@ -228,7 +228,7 @@ pub fn default_path() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::VideoNode;
+    use crate::domain::{VideoNode, VideoTarget};
 
     fn sample() -> Config {
         let mut pipeline = Pipeline::default();
@@ -248,12 +248,12 @@ mod tests {
                 play_on: "hp".parse().unwrap(),
             },
             Route::SendVideo {
-                capture: "/dev/v4l/by-id/usb-cam-video-index0".parse().unwrap(),
-                loopback: VideoNode(4),
+                source: "/dev/v4l/by-id/usb-cam-video-index0".parse().unwrap(),
+                target: VideoTarget::Camera(VideoNode(4)),
             },
             Route::ReceiveVideo {
-                capture: "/dev/video1".parse().unwrap(),
-                loopback: VideoNode(5),
+                source: "screen:DP-1".parse().unwrap(),
+                target: VideoTarget::Window,
             },
             Route::SendSerial {
                 port: "ttyUSB0".parse().unwrap(),

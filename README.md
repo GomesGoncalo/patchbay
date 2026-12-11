@@ -57,6 +57,20 @@ for an input, and **Preview** opens a window for a camera on this computer (this
 needs `ffplay`). Nothing is opened until you ask, and the preview closes when you
 click a card again.
 
+## Screen sharing
+
+Each computer's screens appear as video sources. Wire one to **New window** on
+the other side to simply watch it, or to a virtual camera to use it in a call.
+Closing the window stops the wire; remove it and add it again to reopen.
+
+The computer being shared needs `ffmpeg` and:
+
+- on sway and other wlroots desktops, `wf-recorder`;
+- on GNOME, GStreamer with the PipeWire plugin and Python's GObject bindings.
+  GNOME shows its screen sharing indicator while it is being recorded.
+
+A computer showing a window needs `ffplay`.
+
 If a camera or capture card also has sound, selecting its video wire offers
 **Also send its audio**. That adds an ordinary, separate wire, which you can
 delay or remove on its own.

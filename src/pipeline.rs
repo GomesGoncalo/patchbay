@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use thiserror::Error;
 
-use crate::domain::{CapturePath, SinkName, SourceName, VideoNode};
+use crate::domain::{SinkName, SourceName, VideoSource, VideoTarget};
 use crate::serial::{Baud, SerialPort};
 use crate::video::pipeline::Quality;
 
@@ -50,8 +50,9 @@ pub enum Outlet {
     RemoteNewSpeaker,
     /// Whatever the other computer is playing on an existing output.
     RemoteOutput(SinkName),
-    LocalCapture(CapturePath),
-    RemoteCapture(CapturePath),
+    /// A camera, capture card or screen of this computer.
+    LocalVideo(VideoSource),
+    RemoteVideo(VideoSource),
     LocalSerial(SerialPort),
     RemoteSerial(SerialPort),
 }
@@ -63,10 +64,10 @@ pub enum Inlet {
     RemoteNewMic,
     /// Speakers or headphones on this computer.
     LocalOutput(SinkName),
-    /// A v4l2loopback camera on the other computer.
-    RemoteLoopback(VideoNode),
-    /// A v4l2loopback camera on this computer.
-    LocalLoopback(VideoNode),
+    /// A virtual camera or a window on the other computer.
+    RemoteView(VideoTarget),
+    /// A virtual camera or a window on this computer.
+    LocalView(VideoTarget),
     /// A new virtual serial port to be created on the other computer.
     RemoteNewSerial,
     /// A new virtual serial port to be created on this computer.
@@ -101,12 +102,12 @@ pub enum Route {
         play_on: SinkName,
     },
     SendVideo {
-        capture: CapturePath,
-        loopback: VideoNode,
+        source: VideoSource,
+        target: VideoTarget,
     },
     ReceiveVideo {
-        capture: CapturePath,
-        loopback: VideoNode,
+        source: VideoSource,
+        target: VideoTarget,
     },
     SendSerial {
         port: SerialPort,
@@ -139,18 +140,14 @@ impl Route {
                 remote: remote.clone(),
                 play_on: play_on.clone(),
             }),
-            (Outlet::LocalCapture(capture), Inlet::RemoteLoopback(loopback)) => {
-                Ok(Self::SendVideo {
-                    capture: capture.clone(),
-                    loopback: *loopback,
-                })
-            }
-            (Outlet::RemoteCapture(capture), Inlet::LocalLoopback(loopback)) => {
-                Ok(Self::ReceiveVideo {
-                    capture: capture.clone(),
-                    loopback: *loopback,
-                })
-            }
+            (Outlet::LocalVideo(source), Inlet::RemoteView(target)) => Ok(Self::SendVideo {
+                source: source.clone(),
+                target: *target,
+            }),
+            (Outlet::RemoteVideo(source), Inlet::LocalView(target)) => Ok(Self::ReceiveVideo {
+                source: source.clone(),
+                target: *target,
+            }),
             (Outlet::LocalSerial(port), Inlet::RemoteNewSerial) => {
                 Ok(Self::SendSerial { port: port.clone() })
             }
@@ -168,8 +165,8 @@ impl Route {
             }
             Self::ReceiveNewSpeaker { .. } => Outlet::RemoteNewSpeaker,
             Self::MirrorOutput { remote, .. } => Outlet::RemoteOutput(remote.clone()),
-            Self::SendVideo { capture, .. } => Outlet::LocalCapture(capture.clone()),
-            Self::ReceiveVideo { capture, .. } => Outlet::RemoteCapture(capture.clone()),
+            Self::SendVideo { source, .. } => Outlet::LocalVideo(source.clone()),
+            Self::ReceiveVideo { source, .. } => Outlet::RemoteVideo(source.clone()),
             Self::SendSerial { port } => Outlet::LocalSerial(port.clone()),
             Self::ReceiveSerial { port } => Outlet::RemoteSerial(port.clone()),
         }
@@ -181,8 +178,8 @@ impl Route {
             Self::Monitor { play_on, .. }
             | Self::ReceiveNewSpeaker { play_on }
             | Self::MirrorOutput { play_on, .. } => Inlet::LocalOutput(play_on.clone()),
-            Self::SendVideo { loopback, .. } => Inlet::RemoteLoopback(*loopback),
-            Self::ReceiveVideo { loopback, .. } => Inlet::LocalLoopback(*loopback),
+            Self::SendVideo { target, .. } => Inlet::RemoteView(*target),
+            Self::ReceiveVideo { target, .. } => Inlet::LocalView(*target),
             Self::SendSerial { .. } => Inlet::RemoteNewSerial,
             Self::ReceiveSerial { .. } => Inlet::LocalNewSerial,
         }
@@ -210,8 +207,8 @@ pub enum AddError {
     CameraBusy,
 }
 
-/// The set of wires. Audio inlets mix, so they accept any number of wires; a
-/// video inlet accepts one.
+/// The set of wires. Audio inlets mix, so they accept any number of wires, and
+/// each wire to a window opens its own; a virtual camera accepts one.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Pipeline {
     routes: Vec<Route>,
@@ -229,7 +226,10 @@ impl Pipeline {
             return Err(AddError::Duplicate);
         }
         let inlet = route.inlet();
-        let is_camera = matches!(inlet, Inlet::RemoteLoopback(_) | Inlet::LocalLoopback(_));
+        let is_camera = matches!(
+            inlet,
+            Inlet::RemoteView(VideoTarget::Camera(_)) | Inlet::LocalView(VideoTarget::Camera(_))
+        );
         if is_camera && self.routes.iter().any(|r| r.inlet() == inlet) {
             return Err(AddError::CameraBusy);
         }
@@ -286,6 +286,7 @@ impl Pipeline {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::VideoNode;
 
     fn source(name: &str) -> SourceName {
         name.parse().unwrap()
@@ -295,8 +296,8 @@ mod tests {
         name.parse().unwrap()
     }
 
-    fn capture(number: u32) -> CapturePath {
-        VideoNode(number).to_string().parse().unwrap()
+    fn capture(number: u32) -> VideoSource {
+        VideoSource::Camera(VideoNode(number).to_string().parse().unwrap())
     }
 
     fn outlets() -> Vec<Outlet> {
@@ -304,8 +305,8 @@ mod tests {
             Outlet::LocalInput(source("mic")),
             Outlet::RemoteNewSpeaker,
             Outlet::RemoteOutput(sink("remote-speakers")),
-            Outlet::LocalCapture(capture(0)),
-            Outlet::RemoteCapture(capture(1)),
+            Outlet::LocalVideo(capture(0)),
+            Outlet::RemoteVideo(capture(1)),
             Outlet::LocalSerial("ttyUSB0".parse().unwrap()),
             Outlet::RemoteSerial("ttyUSB1".parse().unwrap()),
         ]
@@ -315,8 +316,8 @@ mod tests {
         vec![
             Inlet::RemoteNewMic,
             Inlet::LocalOutput(sink("headphones")),
-            Inlet::RemoteLoopback(VideoNode(2)),
-            Inlet::LocalLoopback(VideoNode(3)),
+            Inlet::RemoteView(VideoTarget::Camera(VideoNode(2))),
+            Inlet::LocalView(VideoTarget::Window),
             Inlet::RemoteNewSerial,
             Inlet::LocalNewSerial,
         ]
@@ -426,12 +427,20 @@ mod tests {
             assert_eq!(pipeline.add(route), Ok(()));
         }
         let video = |number| Route::SendVideo {
-            capture: capture(number),
-            loopback: VideoNode(9),
+            source: capture(number),
+            target: VideoTarget::Camera(VideoNode(9)),
         };
         assert_eq!(pipeline.add(video(0)), Ok(()));
         assert_eq!(pipeline.add(video(2)), Err(AddError::CameraBusy));
         pipeline.remove(&video(0));
         assert_eq!(pipeline.add(video(2)), Ok(()));
+        // Every wire to a window gets its own.
+        for number in [0, 2] {
+            let window = Route::SendVideo {
+                source: capture(number),
+                target: VideoTarget::Window,
+            };
+            assert_eq!(pipeline.add(window), Ok(()));
+        }
     }
 }

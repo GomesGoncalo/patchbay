@@ -4,9 +4,10 @@ use std::process::Command;
 
 use super::devices::{self, VideoDevices};
 use super::pipeline::{self, Quality, VideoPipe};
-use crate::domain::CapturePath;
+use crate::domain::{VideoSource, VideoTarget};
 use crate::pipeline::Route;
 use crate::remote::bash_command;
+use crate::screen::{self, Script};
 use crate::server::SessionId;
 use crate::ssh::RemoteShell;
 
@@ -14,6 +15,23 @@ pub struct Video {
     pub shell: RemoteShell,
     pub session: SessionId,
     pub remote_has_ffmpeg: bool,
+}
+
+fn local_script(script: &Script) -> Command {
+    let mut bash = Command::new("bash");
+    bash.args(["-c", &script.body, "lanaudio"])
+        .args(&script.args);
+    bash
+}
+
+/// Cameras and screens, found by two scripts run as one.
+fn list_script() -> Script {
+    let screens = screen::list();
+    Script {
+        // A subshell keeps the two from sharing variables.
+        body: format!("(\n{}\n)\n{}", devices::list_script(), screens.body),
+        args: screens.args,
+    }
 }
 
 /// A computer whose devices cannot be listed is shown as having none.
@@ -25,9 +43,7 @@ fn list(mut command: Command) -> VideoDevices {
 }
 
 pub fn local_devices() -> VideoDevices {
-    let mut bash = Command::new("bash");
-    bash.args(["-c", &devices::list_script()]);
-    list(bash)
+    list(local_script(&list_script()))
 }
 
 fn local_ffmpeg(args: Vec<String>) -> Command {
@@ -36,25 +52,77 @@ fn local_ffmpeg(args: Vec<String>) -> Command {
     command
 }
 
-fn uses_mjpeg(devices: &VideoDevices, path: &CapturePath) -> Result<bool, String> {
-    devices
-        .captures
-        .iter()
-        .find(|d| d.path == *path)
-        .map(|d| d.mjpeg)
-        .ok_or_else(|| format!("{path} is not plugged in"))
+/// Which computer something runs on.
+#[derive(Clone, Copy)]
+enum Place {
+    Here,
+    There,
 }
 
 impl Video {
     pub fn remote_devices(&self) -> VideoDevices {
-        list(
-            self.shell
-                .command(&bash_command(&devices::list_script(), &[])),
-        )
+        list(self.script(Place::There, &list_script()))
     }
 
-    fn remote_ffmpeg(&self, args: &[String]) -> Command {
-        self.shell.command(&pipeline::remote_ffmpeg(args))
+    fn script(&self, place: Place, script: &Script) -> Command {
+        match place {
+            Place::Here => local_script(script),
+            Place::There => {
+                let args: Vec<&str> = script.args.iter().map(String::as_str).collect();
+                self.shell.command(&bash_command(&script.body, &args))
+            }
+        }
+    }
+
+    fn ffmpeg(&self, place: Place, args: Vec<String>) -> Command {
+        match place {
+            Place::Here => local_ffmpeg(args),
+            Place::There => self.shell.command(&pipeline::remote_ffmpeg(&args)),
+        }
+    }
+
+    fn encoder(
+        &self,
+        place: Place,
+        source: &VideoSource,
+        quality: Quality,
+    ) -> Result<Command, String> {
+        let devices = match place {
+            Place::Here => local_devices(),
+            Place::There => self.remote_devices(),
+        };
+        match source {
+            VideoSource::Camera(path) => {
+                let camera = devices
+                    .captures
+                    .iter()
+                    .find(|d| d.path == *path)
+                    .ok_or_else(|| format!("{path} is not plugged in"))?;
+                let args = pipeline::encode_args(path, camera.mjpeg, quality, self.session);
+                Ok(self.ffmpeg(place, args))
+            }
+            VideoSource::Screen(name) => {
+                let found = devices
+                    .screens
+                    .iter()
+                    .find(|s| s.name == *name)
+                    .ok_or_else(|| format!("there is no screen {name}"))?;
+                let script = screen::capture(found.desktop, name, quality, self.session);
+                Ok(self.script(place, &script))
+            }
+        }
+    }
+
+    fn decoder(&self, place: Place, target: VideoTarget) -> Command {
+        match target {
+            VideoTarget::Camera(node) => {
+                self.ffmpeg(place, pipeline::decode_args(node, self.session))
+            }
+            VideoTarget::Window => {
+                let title = "lanaudio: from the other computer";
+                self.script(place, &screen::window(title, self.session))
+            }
+        }
     }
 
     /// Fails for audio routes, which this does not handle.
@@ -62,25 +130,16 @@ impl Video {
         if !self.remote_has_ffmpeg {
             return Err("the other computer has no ffmpeg, which video needs".into());
         }
-        let (encoder, decoder) = match route {
-            Route::SendVideo { capture, loopback } => {
-                let mjpeg = uses_mjpeg(&local_devices(), capture)?;
-                let encode = pipeline::encode_args(capture, mjpeg, quality, self.session);
-                (
-                    local_ffmpeg(encode),
-                    self.remote_ffmpeg(&pipeline::decode_args(*loopback, self.session)),
-                )
-            }
-            Route::ReceiveVideo { capture, loopback } => {
-                let mjpeg = uses_mjpeg(&self.remote_devices(), capture)?;
-                let encode = pipeline::encode_args(capture, mjpeg, quality, self.session);
-                (
-                    self.remote_ffmpeg(&encode),
-                    local_ffmpeg(pipeline::decode_args(*loopback, self.session)),
-                )
-            }
+        let (from, source, to, target) = match route {
+            Route::SendVideo { source, target } => (Place::Here, source, Place::There, *target),
+            Route::ReceiveVideo { source, target } => (Place::There, source, Place::Here, *target),
             _ => return Err("not a video route".into()),
         };
-        VideoPipe::start(encoder, decoder)
+        let encoder = self.encoder(from, source, quality)?;
+        let pipe = VideoPipe::start(encoder, self.decoder(to, target))?;
+        Ok(match target {
+            VideoTarget::Window => pipe.into_window(),
+            VideoTarget::Camera(_) => pipe,
+        })
     }
 }

@@ -194,8 +194,9 @@ pub fn decode_args(node: VideoNode, session: SessionId) -> Vec<String> {
         "nobuffer",
         "-flags",
         "low_delay",
+        // Small, because a still screen produces very little to probe.
         "-probesize",
-        "65536",
+        "4096",
         "-analyzeduration",
         "0",
         "-f",
@@ -222,6 +223,8 @@ pub struct VideoPipe {
     encoder: Process,
     decoder: Process,
     frames: Arc<Mutex<Frames>>,
+    /// The decoder is a window, which the user may close.
+    window: bool,
 }
 
 impl VideoPipe {
@@ -245,14 +248,30 @@ impl VideoPipe {
             encoder,
             decoder,
             frames,
+            window: false,
         })
+    }
+
+    /// Says that the decoder is a window, so closing it is not a failure.
+    pub fn into_window(mut self) -> Self {
+        self.window = true;
+        self
     }
 
     pub fn status(&self) -> Status {
         let frames = *self.frames.lock().unwrap_or_else(PoisonError::into_inner);
-        explain(self.encoder.failure(), self.decoder.failure())
-            .unwrap_or_else(|| frames.status(Instant::now()))
+        let (encoder, decoder) = (self.encoder.failure(), self.decoder.failure());
+        if self.window && self.decoder.succeeded() && closed_by_user(encoder.as_deref()) {
+            return Status::Stopped;
+        }
+        explain(encoder, decoder).unwrap_or_else(|| frames.status(Instant::now()))
     }
+}
+
+/// A window also ends successfully when the video stops, so look at why the
+/// encoder stopped, if it has: closing the window only breaks its pipe.
+fn closed_by_user(encoder: Option<&str>) -> bool {
+    encoder.is_none_or(|why| why.contains("Broken pipe"))
 }
 
 /// When one side stops, the other soon fails too; name the likely cause.
@@ -320,6 +339,15 @@ mod tests {
             explain(some("Broken pipe"), some("Not a loopback")),
             Some(Status::Failed("virtual camera: Not a loopback".into()))
         );
+    }
+
+    #[test]
+    fn closing_a_window_is_told_apart_from_the_video_ending() {
+        assert!(closed_by_user(None));
+        assert!(closed_by_user(Some(
+            "av_interleaved_write_frame(): Broken pipe"
+        )));
+        assert!(!closed_by_user(Some("No such output")));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! What the pipeline editor shows, worked out without any widgets.
 
 use crate::controller::{Connection, Inventory, Snapshot};
-use crate::domain::{CapturePath, SinkName, SourceName, VideoNode};
+use crate::domain::{SinkName, SourceName, VideoNode, VideoSource, VideoTarget};
 use crate::pipeline::{Direction, Incompatible, Inlet, Outlet, Pipeline, Route};
 use crate::serial::SerialPort;
 
@@ -22,19 +22,17 @@ pub enum End {
 impl End {
     pub fn side(&self) -> Side {
         match self {
-            Self::From(
-                Outlet::LocalInput(_) | Outlet::LocalCapture(_) | Outlet::LocalSerial(_),
-            )
-            | Self::To(Inlet::LocalOutput(_) | Inlet::LocalLoopback(_) | Inlet::LocalNewSerial) => {
+            Self::From(Outlet::LocalInput(_) | Outlet::LocalVideo(_) | Outlet::LocalSerial(_))
+            | Self::To(Inlet::LocalOutput(_) | Inlet::LocalView(_) | Inlet::LocalNewSerial) => {
                 Side::Here
             }
             Self::From(
                 Outlet::RemoteNewSpeaker
                 | Outlet::RemoteOutput(_)
-                | Outlet::RemoteCapture(_)
+                | Outlet::RemoteVideo(_)
                 | Outlet::RemoteSerial(_),
             )
-            | Self::To(Inlet::RemoteNewMic | Inlet::RemoteLoopback(_) | Inlet::RemoteNewSerial) => {
+            | Self::To(Inlet::RemoteNewMic | Inlet::RemoteView(_) | Inlet::RemoteNewSerial) => {
                 Side::There
             }
         }
@@ -81,13 +79,35 @@ fn output_label(inventory: &Inventory, name: &SinkName) -> String {
         .map_or_else(|| name.to_string(), |d| d.label.clone())
 }
 
-fn capture_label(inventory: &Inventory, path: &CapturePath) -> String {
-    inventory
-        .video
-        .captures
-        .iter()
-        .find(|d| d.path == *path)
-        .map_or_else(|| path.to_string(), |d| d.label.clone())
+fn screen_title(label: &str, name: &str) -> String {
+    format!("Screen {name}: {label}")
+}
+
+fn source_label(inventory: &Inventory, source: &VideoSource) -> String {
+    let found = match source {
+        VideoSource::Camera(path) => inventory
+            .video
+            .captures
+            .iter()
+            .find(|d| d.path == *path)
+            .map(|d| d.label.clone()),
+        VideoSource::Screen(name) => inventory
+            .video
+            .screens
+            .iter()
+            .find(|s| s.name == *name)
+            .map(|s| screen_title(&s.label, name.as_str())),
+    };
+    found.unwrap_or_else(|| source.to_string())
+}
+
+const NEW_WINDOW: &str = "New window";
+
+fn target_label(inventory: &Inventory, target: VideoTarget) -> String {
+    match target {
+        VideoTarget::Camera(node) => loopback_label(inventory, node),
+        VideoTarget::Window => NEW_WINDOW.into(),
+    }
 }
 
 fn loopback_label(inventory: &Inventory, node: VideoNode) -> String {
@@ -114,12 +134,12 @@ pub fn title(end: &End, snapshot: &Snapshot) -> String {
         End::From(Outlet::LocalInput(name)) => input_label(&snapshot.local, name),
         End::From(Outlet::RemoteNewSpeaker) => "New virtual speaker".into(),
         End::From(Outlet::RemoteOutput(name)) => output_label(&snapshot.remote, name),
-        End::From(Outlet::LocalCapture(path)) => capture_label(&snapshot.local, path),
-        End::From(Outlet::RemoteCapture(path)) => capture_label(&snapshot.remote, path),
+        End::From(Outlet::LocalVideo(source)) => source_label(&snapshot.local, source),
+        End::From(Outlet::RemoteVideo(source)) => source_label(&snapshot.remote, source),
         End::To(Inlet::RemoteNewMic) => "New virtual microphone".into(),
         End::To(Inlet::LocalOutput(name)) => output_label(&snapshot.local, name),
-        End::To(Inlet::LocalLoopback(node)) => loopback_label(&snapshot.local, *node),
-        End::To(Inlet::RemoteLoopback(node)) => loopback_label(&snapshot.remote, *node),
+        End::To(Inlet::LocalView(target)) => target_label(&snapshot.local, *target),
+        End::To(Inlet::RemoteView(target)) => target_label(&snapshot.remote, *target),
         End::From(Outlet::LocalSerial(port)) => serial_label(&snapshot.local, port),
         End::From(Outlet::RemoteSerial(port)) => serial_label(&snapshot.remote, port),
         End::To(Inlet::LocalNewSerial | Inlet::RemoteNewSerial) => NEW_SERIAL.into(),
@@ -141,6 +161,28 @@ fn serial_ports(inventory: &Inventory, outlet: fn(SerialPort) -> Outlet) -> Vec<
         .collect()
 }
 
+/// Cards for the cameras and screens of one computer.
+fn video_sources(
+    inventory: &Inventory,
+    outlet: fn(VideoSource) -> Outlet,
+    camera: &'static str,
+    screen: &'static str,
+) -> Vec<Port> {
+    let cameras = inventory.video.captures.iter().map(|d| {
+        let end = End::From(outlet(VideoSource::Camera(d.path.clone())));
+        port(end, &d.label, camera)
+    });
+    let screens = inventory.video.screens.iter().map(|s| {
+        let end = End::From(outlet(VideoSource::Screen(s.name.clone())));
+        port(end, screen_title(&s.label, s.name.as_str()), screen)
+    });
+    cameras.chain(screens).collect()
+}
+
+fn has_video(inventory: &Inventory) -> bool {
+    !inventory.video.captures.is_empty() || !inventory.video.screens.is_empty()
+}
+
 /// The cards of one column. Ends used by a wire are always included, so a wire
 /// to an unplugged device can still be seen and removed.
 pub fn ports(side: Side, snapshot: &Snapshot, pipeline: &Pipeline) -> Vec<Port> {
@@ -154,12 +196,19 @@ pub fn ports(side: Side, snapshot: &Snapshot, pipeline: &Pipeline) -> Vec<Port> 
                 let end = End::To(Inlet::LocalOutput(d.name.clone()));
                 port(end, &d.label, "output · play here")
             });
-            let captures = snapshot.local.video.captures.iter().map(|d| {
-                let end = End::From(Outlet::LocalCapture(d.path.clone()));
-                port(end, &d.label, "video · send")
+            let sources = video_sources(
+                &snapshot.local,
+                Outlet::LocalVideo,
+                "video · send",
+                "screen · share",
+            );
+            // Only worth offering if there is something there to show in it.
+            let window = has_video(&snapshot.remote).then(|| {
+                let end = End::To(Inlet::LocalView(VideoTarget::Window));
+                port(end, NEW_WINDOW, "opens here")
             });
             let loopbacks = snapshot.local.video.loopbacks.iter().map(|d| {
-                let end = End::To(Inlet::LocalLoopback(d.node));
+                let end = End::To(Inlet::LocalView(VideoTarget::Camera(d.node)));
                 port(
                     end,
                     loopback_label(&snapshot.local, d.node),
@@ -173,8 +222,9 @@ pub fn ports(side: Side, snapshot: &Snapshot, pipeline: &Pipeline) -> Vec<Port> 
             });
             inputs
                 .chain(outputs)
-                .chain(captures)
+                .chain(sources)
                 .chain(loopbacks)
+                .chain(window)
                 .chain(serial_ports(&snapshot.local, Outlet::LocalSerial))
                 .chain(new_serial)
                 .collect()
@@ -198,16 +248,23 @@ pub fn ports(side: Side, snapshot: &Snapshot, pipeline: &Pipeline) -> Vec<Port> 
                 port(end, &d.label, "output · listen in")
             });
             let loopbacks = snapshot.remote.video.loopbacks.iter().map(|d| {
-                let end = End::To(Inlet::RemoteLoopback(d.node));
+                let end = End::To(Inlet::RemoteView(VideoTarget::Camera(d.node)));
                 port(
                     end,
                     loopback_label(&snapshot.remote, d.node),
                     "virtual camera · show there",
                 )
             });
-            let captures = snapshot.remote.video.captures.iter().map(|d| {
-                let end = End::From(Outlet::RemoteCapture(d.path.clone()));
-                port(end, &d.label, "video · watch")
+            let sources = video_sources(
+                &snapshot.remote,
+                Outlet::RemoteVideo,
+                "video · watch",
+                "screen · watch",
+            );
+            let connected = snapshot.connection == Connection::Connected;
+            let window = (connected && has_video(&snapshot.local)).then(|| {
+                let end = End::To(Inlet::RemoteView(VideoTarget::Window));
+                port(end, NEW_WINDOW, "opens there")
             });
             let new_serial = (!snapshot.local.serial.is_empty()).then(|| {
                 let end = End::To(Inlet::RemoteNewSerial);
@@ -215,7 +272,8 @@ pub fn ports(side: Side, snapshot: &Snapshot, pipeline: &Pipeline) -> Vec<Port> 
             });
             new.chain(outputs)
                 .chain(loopbacks)
-                .chain(captures)
+                .chain(window)
+                .chain(sources)
                 .chain(new_serial)
                 .chain(serial_ports(&snapshot.remote, Outlet::RemoteSerial))
                 .collect()
@@ -249,16 +307,21 @@ pub fn hint(side: Side, snapshot: &Snapshot, pipeline: &Pipeline) -> Option<Stri
         Side::There if snapshot.connection == Connection::Connected => (&snapshot.remote, "there"),
         Side::There => return None,
     };
+    if inventory.video.needs_wf_recorder {
+        return Some(format!(
+            "To share the screen {place}, install wf-recorder {place}."
+        ));
+    }
     let cameras = &inventory.video.loopbacks;
     if cameras.is_empty() {
         return Some(format!(
-            "To receive video {place}, load a virtual camera {place}:\n{LOAD_LOOPBACK}"
+            "To receive video as a camera {place}, load a virtual camera {place}:\n{LOAD_LOOPBACK}"
         ));
     }
     let fed = |node| {
         let inlet = match side {
-            Side::Here => Inlet::LocalLoopback(node),
-            Side::There => Inlet::RemoteLoopback(node),
+            Side::Here => Inlet::LocalView(VideoTarget::Camera(node)),
+            Side::There => Inlet::RemoteView(VideoTarget::Camera(node)),
         };
         pipeline.routes().iter().any(|r| r.inlet() == inlet)
     };
@@ -283,13 +346,24 @@ pub fn describe(route: &Route, snapshot: &Snapshot) -> String {
 /// device that has that number now. Setups saved by earlier versions, or edited
 /// by hand, are moved over this way.
 pub fn pinned(route: &Route, snapshot: &Snapshot) -> Option<Route> {
-    let capture = |inventory: &Inventory, old: &CapturePath| {
-        inventory
+    let video = |inventory: &Inventory, old: &VideoSource| match old {
+        VideoSource::Camera(old) => inventory
             .video
             .captures
             .iter()
             .find(|d| d.node.to_string() == old.as_str() && d.path != *old)
-            .map(|d| d.path.clone())
+            .map(|d| VideoSource::Camera(d.path.clone())),
+        // The same monitor may be named differently by another desktop.
+        VideoSource::Screen(old) => {
+            let screens = &inventory.video.screens;
+            if screens.iter().any(|s| s.name == *old) {
+                return None;
+            }
+            screens
+                .iter()
+                .find(|s| s.name.same_connector(old))
+                .map(|s| VideoSource::Screen(s.name.clone()))
+        }
     };
     let serial = |inventory: &Inventory, old: &SerialPort| {
         inventory
@@ -300,19 +374,13 @@ pub fn pinned(route: &Route, snapshot: &Snapshot) -> Option<Route> {
     };
     let (local, remote) = (&snapshot.local, &snapshot.remote);
     Some(match route {
-        Route::SendVideo {
-            capture: old,
-            loopback,
-        } => Route::SendVideo {
-            capture: capture(local, old)?,
-            loopback: *loopback,
+        Route::SendVideo { source, target } => Route::SendVideo {
+            source: video(local, source)?,
+            target: *target,
         },
-        Route::ReceiveVideo {
-            capture: old,
-            loopback,
-        } => Route::ReceiveVideo {
-            capture: capture(remote, old)?,
-            loopback: *loopback,
+        Route::ReceiveVideo { source, target } => Route::ReceiveVideo {
+            source: video(remote, source)?,
+            target: *target,
         },
         Route::SendSerial { port } => Route::SendSerial {
             port: serial(local, port)?,
@@ -328,7 +396,11 @@ pub fn pinned(route: &Route, snapshot: &Snapshot) -> Option<Route> {
 /// grabber: the wire that would send the sound too, if there is not one yet.
 /// It is only ever offered; video and audio stay separate wires.
 pub fn companion_audio(route: &Route, snapshot: &Snapshot, pipeline: &Pipeline) -> Option<Route> {
-    let Route::SendVideo { capture, .. } = route else {
+    let Route::SendVideo {
+        source: VideoSource::Camera(capture),
+        ..
+    } = route
+    else {
         return None;
     };
     let usb = snapshot
@@ -366,6 +438,13 @@ pub fn touches_other_computer(route: &Route) -> bool {
     route.direction() != Direction::WithinLocal
 }
 
+fn shown_on(target: VideoTarget) -> String {
+    match target {
+        VideoTarget::Camera(node) => format!("on the virtual camera {node}"),
+        VideoTarget::Window => "in a new window".into(),
+    }
+}
+
 /// What allowing a wire will do to the other computer, in plain words.
 pub fn consequence(route: &Route, snapshot: &Snapshot) -> String {
     match route {
@@ -387,13 +466,15 @@ pub fn consequence(route: &Route, snapshot: &Snapshot) -> String {
             output_label(&snapshot.remote, remote),
             output_label(&snapshot.local, play_on)
         ),
-        Route::SendVideo { capture, loopback } => format!(
-            "Show “{}” from this computer on the virtual camera {loopback} there.",
-            capture_label(&snapshot.local, capture)
+        Route::SendVideo { source, target } => format!(
+            "Show “{}” from this computer {} there.",
+            source_label(&snapshot.local, source),
+            shown_on(*target)
         ),
-        Route::ReceiveVideo { capture, loopback } => format!(
-            "Record “{}” there and show it on the virtual camera {loopback} here.",
-            capture_label(&snapshot.remote, capture)
+        Route::ReceiveVideo { source, target } => format!(
+            "Record “{}” there and show it {} here.",
+            source_label(&snapshot.remote, source),
+            shown_on(*target)
         ),
         Route::SendSerial { port } => format!(
             "Create a serial port there, at $XDG_RUNTIME_DIR/{}, connected to “{}” here.",
@@ -467,9 +548,9 @@ mod tests {
 
     #[test]
     fn video_wires_join_a_capture_to_a_virtual_camera() {
-        let capture = End::From(Outlet::LocalCapture("/dev/video0".parse().unwrap()));
-        let there = End::To(Inlet::RemoteLoopback(VideoNode(4)));
-        let here = End::To(Inlet::LocalLoopback(VideoNode(4)));
+        let capture = End::From(Outlet::LocalVideo("/dev/video0".parse().unwrap()));
+        let there = End::To(Inlet::RemoteView(VideoTarget::Camera(VideoNode(4))));
+        let here = End::To(Inlet::LocalView(VideoTarget::Camera(VideoNode(4))));
         assert!(join(&capture, &there).is_ok());
         assert!(join(&capture, &here).is_err());
     }
@@ -494,8 +575,8 @@ mod tests {
              video5\t0\tloopback\tno\t/dev/video5\t\tstb\n",
         );
         let wire = |capture: u32, loopback| Route::SendVideo {
-            capture: VideoNode(capture).to_string().parse().unwrap(),
-            loopback: VideoNode(loopback),
+            source: VideoNode(capture).to_string().parse().unwrap(),
+            target: VideoTarget::Camera(VideoNode(loopback)),
         };
         let mut pipeline = Pipeline::default();
         pipeline.add(wire(0, 4)).unwrap();
@@ -552,8 +633,8 @@ mod tests {
              video2\t0\tcapture\tyes\t/dev/video2\t3-4\tWebcam\n",
         );
         let video = |path: &str| Route::SendVideo {
-            capture: path.parse().unwrap(),
-            loopback: VideoNode(4),
+            source: path.parse().unwrap(),
+            target: VideoTarget::Camera(VideoNode(4)),
         };
         let audio = Route::SendInput {
             input: "mic".parse().unwrap(),
@@ -569,6 +650,42 @@ mod tests {
         assert_eq!(companion_audio(&webcam, &snapshot, &pipeline), None);
         pipeline.add(audio).unwrap();
         assert_eq!(companion_audio(&grabber, &snapshot, &pipeline), None);
+    }
+
+    #[test]
+    fn screens_can_be_watched_in_a_window() {
+        let mut snapshot = snapshot();
+        snapshot.remote.video = crate::video::devices::parse("DP-1\twlroots\tscreen\t\t\t\tDell\n");
+        let pipeline = Pipeline::default();
+        let screen = End::From(Outlet::RemoteVideo("screen:DP-1".parse().unwrap()));
+        let window = End::To(Inlet::LocalView(VideoTarget::Window));
+        let there = ports(Side::There, &snapshot, &pipeline);
+        assert!(there.iter().any(|p| p.end == screen));
+        assert!(
+            ports(Side::Here, &snapshot, &pipeline)
+                .iter()
+                .any(|p| p.end == window)
+        );
+        let route = join(&screen, &window).unwrap();
+        assert_eq!(
+            describe(&route, &snapshot),
+            "Screen DP-1: Dell → New window"
+        );
+    }
+
+    #[test]
+    fn a_screen_follows_its_connector_across_desktops() {
+        let mut snapshot = snapshot();
+        snapshot.local.video = crate::video::devices::parse("HDMI-1\tgnome\tscreen\t\t\t\tTV\n");
+        let share = |name: &str| Route::SendVideo {
+            source: name.parse().unwrap(),
+            target: VideoTarget::Window,
+        };
+        assert_eq!(
+            pinned(&share("screen:HDMI-A-1"), &snapshot),
+            Some(share("screen:HDMI-1"))
+        );
+        assert_eq!(pinned(&share("screen:HDMI-1"), &snapshot), None);
     }
 
     #[test]

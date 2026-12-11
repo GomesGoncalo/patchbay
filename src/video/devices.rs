@@ -1,6 +1,7 @@
 //! Finding video devices, with a script that works the same on both computers.
 
-use crate::domain::{CapturePath, UsbDevice, VideoNode};
+use crate::domain::{CapturePath, ScreenName, UsbDevice, VideoNode};
+use crate::screen::Desktop;
 use crate::udev;
 
 /// Prints `node, index, kind, mjpeg, path, usb, name` per device, tab separated.
@@ -51,13 +52,25 @@ pub struct LoopbackDevice {
     pub label: String,
 }
 
+/// A monitor whose picture can be recorded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Screen {
+    pub name: ScreenName,
+    pub desktop: Desktop,
+    pub label: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct VideoDevices {
     pub captures: Vec<CaptureDevice>,
     pub loopbacks: Vec<LoopbackDevice>,
+    pub screens: Vec<Screen>,
+    /// It runs sway, but has nothing to record the screen with.
+    pub needs_wf_recorder: bool,
 }
 
-/// Parses the output of [`list_script`], skipping lines that make no sense.
+/// Parses the output of [`list_script`] and of the screen list, skipping lines
+/// that make no sense.
 pub fn parse(output: &str) -> VideoDevices {
     let mut devices = VideoDevices::default();
     for line in output.lines() {
@@ -65,10 +78,28 @@ pub fn parse(output: &str) -> VideoDevices {
         let [node, index, kind, mjpeg, path, usb, name] = fields[..] else {
             continue;
         };
+        let label = name.trim().to_owned();
+        match kind {
+            // For screens the first two fields are the name and desktop.
+            "screen" => {
+                if let (Ok(name), Some(desktop)) = (node.parse(), Desktop::from_name(index)) {
+                    devices.screens.push(Screen {
+                        name,
+                        desktop,
+                        label,
+                    });
+                }
+                continue;
+            }
+            "needs-wf-recorder" => {
+                devices.needs_wf_recorder = true;
+                continue;
+            }
+            _ => {}
+        }
         let (Ok(node), Ok(path)) = (node.parse(), path.parse()) else {
             continue;
         };
-        let label = name.trim().to_owned();
         match kind {
             // Higher indexes of one camera only carry metadata.
             "capture" if index == "0" => devices.captures.push(CaptureDevice {
@@ -119,6 +150,25 @@ mod tests {
         assert_eq!(devices.captures[1].path.as_str(), "/dev/v4l/by-id/usb-hdmi");
         assert_eq!(devices.captures[1].usb, UsbDevice::from_port("8-1"));
         assert_eq!(devices.captures[0].usb, None);
+    }
+
+    #[test]
+    fn reads_screens() {
+        let devices = parse(
+            "DP-1\twlroots\tscreen\t\t\t\tDell U2715H\n\
+             HDMI-1\tgnome\tscreen\t\t\t\tTV\n",
+        );
+        let screens: Vec<_> = devices
+            .screens
+            .iter()
+            .map(|s| (s.name.as_str(), s.desktop))
+            .collect();
+        assert_eq!(
+            screens,
+            [("DP-1", Desktop::Wlroots), ("HDMI-1", Desktop::Gnome)]
+        );
+        assert!(!devices.needs_wf_recorder);
+        assert!(parse("-\t-\tneeds-wf-recorder\t\t\t\t-\n").needs_wf_recorder);
     }
 
     #[test]

@@ -17,7 +17,7 @@ use super::presets_menu;
 use super::wire::Curve;
 use crate::config::{self, Config};
 use crate::controller::{Command, Connection, Controller, Snapshot};
-use crate::domain::SshHost;
+use crate::domain::{SshHost, VideoSource, VideoTarget};
 use crate::live::SshConnector;
 use crate::pipeline::{Delay, Outlet, Pipeline, Route, Settings};
 use crate::presets::Presets;
@@ -537,9 +537,9 @@ impl App {
     /// camera on this computer.
     fn previewable(state: &State) -> Option<&Outlet> {
         match &state.picked {
-            Some(End::From(outlet @ (Outlet::LocalInput(_) | Outlet::LocalCapture(_)))) => {
-                Some(outlet)
-            }
+            Some(End::From(
+                outlet @ (Outlet::LocalInput(_) | Outlet::LocalVideo(VideoSource::Camera(_))),
+            )) => Some(outlet),
             _ => None,
         }
     }
@@ -554,7 +554,7 @@ impl App {
                     Some(Outlet::LocalInput(input)) => {
                         Some(Ok(Preview::Input(Listening::start(input.clone()))))
                     }
-                    Some(Outlet::LocalCapture(capture)) => {
+                    Some(Outlet::LocalVideo(VideoSource::Camera(capture))) => {
                         Some(Watching::start(capture).map(Preview::Camera))
                     }
                     _ => None,
@@ -599,7 +599,7 @@ impl App {
             (Some(Preview::Input(_)), _) => Some("Stop meter"),
             (Some(Preview::Camera(_)), _) => Some("Close preview"),
             (None, Some(Outlet::LocalInput(_))) => Some("Show level"),
-            (None, Some(Outlet::LocalCapture(_))) => Some("Preview"),
+            (None, Some(Outlet::LocalVideo(_))) => Some("Preview"),
             _ => None,
         };
         self.widgets.preview.set_visible(label.is_some());
@@ -967,6 +967,9 @@ impl App {
                     Some((_, Status::Starting)) => "starting".to_owned(),
                     Some((_, Status::Running)) => "running".to_owned(),
                     Some((_, Status::Failed(e))) => format!("failed: {e}"),
+                    Some((route, Status::Stopped)) if shows_in_window(route) => {
+                        "window closed; remove the wire and add it again to reopen".to_owned()
+                    }
                     Some((_, Status::Stopped)) | None => "not running".to_owned(),
                 };
                 let wire = model::describe(route, &state.snapshot);
@@ -1087,6 +1090,19 @@ impl presets_menu::Window for App {
     fn report(&self, message: &str) {
         self.toast(message);
     }
+}
+
+fn shows_in_window(route: &Route) -> bool {
+    matches!(
+        route,
+        Route::SendVideo {
+            target: VideoTarget::Window,
+            ..
+        } | Route::ReceiveVideo {
+            target: VideoTarget::Window,
+            ..
+        }
+    )
 }
 
 fn trace(cr: &cairo::Context, curve: Curve) {
