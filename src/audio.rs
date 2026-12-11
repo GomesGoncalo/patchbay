@@ -140,7 +140,10 @@ impl Audio {
                 );
                 (relay, Created::Nothing)
             }
-            Route::SendVideo { .. } | Route::ReceiveVideo { .. } => {
+            Route::SendVideo { .. }
+            | Route::ReceiveVideo { .. }
+            | Route::SendSerial { .. }
+            | Route::ReceiveSerial { .. } => {
                 return Err("not an audio route".into());
             }
         };

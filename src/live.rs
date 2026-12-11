@@ -1,5 +1,5 @@
-//! The real [`Connector`]: SSH to the other computer, audio through PulseAudio
-//! and video through ffmpeg.
+//! The real [`Connector`]: SSH to the other computer, audio through PulseAudio,
+//! video through ffmpeg and serial ports through pseudo-terminals.
 
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -10,6 +10,7 @@ use crate::domain::SshHost;
 use crate::engine::{Backend, Engine, Running};
 use crate::pipeline::{Pipeline, Route, Settings};
 use crate::relay::Status;
+use crate::serial::{self, Serial, SerialDevice, SerialPipe};
 use crate::server::{self, AudioServer, SessionId};
 use crate::ssh::{Options, Session};
 use crate::video::backend::{self, Video};
@@ -47,11 +48,13 @@ pub struct SshLink {
 struct Media {
     audio: Audio,
     video: Video,
+    serial: Serial,
 }
 
 enum Carrier {
     Audio(AudioRoute),
     Video(VideoPipe),
+    Serial(SerialPipe),
 }
 
 impl Running for Carrier {
@@ -59,6 +62,7 @@ impl Running for Carrier {
         match self {
             Self::Audio(route) => route.status(),
             Self::Video(pipe) => pipe.status(),
+            Self::Serial(pipe) => pipe.status(),
         }
     }
 }
@@ -76,6 +80,9 @@ impl Backend for Media {
                 .video
                 .start(route, settings.quality)
                 .map(Carrier::Video),
+            Route::SendSerial { .. } | Route::ReceiveSerial { .. } => {
+                self.serial.start(route, settings.baud).map(Carrier::Serial)
+            }
         }
     }
 }
@@ -88,11 +95,12 @@ fn new_session_id() -> SessionId {
 }
 
 /// A server that cannot be queried is shown as having no devices.
-fn inventory(server: &AudioServer, video: VideoDevices) -> Inventory {
+fn inventory(server: &AudioServer, video: VideoDevices, serial: Vec<SerialDevice>) -> Inventory {
     Inventory {
         inputs: server::list_inputs(server).unwrap_or_default(),
         outputs: server::list_outputs(server).unwrap_or_default(),
         video,
+        serial,
     }
 }
 
@@ -116,6 +124,11 @@ impl Connector for SshConnector {
                 session: session.id(),
                 remote_has_ffmpeg: session.capabilities().has_ffmpeg,
             },
+            serial: Serial {
+                shell: session.shell(),
+                session: session.id(),
+                remote_has_python3: session.capabilities().has_python3,
+            },
         };
         Ok(SshLink {
             engine: Engine::new(media),
@@ -132,7 +145,11 @@ impl Connector for SshConnector {
     }
 
     fn local_inventory(&mut self) -> Inventory {
-        inventory(&AudioServer::Local, backend::local_devices())
+        inventory(
+            &AudioServer::Local,
+            backend::local_devices(),
+            serial::local_devices(),
+        )
     }
 }
 
@@ -142,8 +159,10 @@ impl Link for SshLink {
     }
 
     fn remote_inventory(&mut self) -> Inventory {
-        let video = self.engine.backend().video.remote_devices();
-        inventory(&self.session.audio_server(), video)
+        let backend = self.engine.backend();
+        let video = backend.video.remote_devices();
+        let serial = backend.serial.remote_devices();
+        inventory(&self.session.audio_server(), video, serial)
     }
 
     fn apply(&mut self, pipeline: &Pipeline) {

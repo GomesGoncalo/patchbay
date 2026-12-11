@@ -3,6 +3,7 @@
 use crate::controller::{Connection, Inventory, Snapshot};
 use crate::domain::{SinkName, SourceName, VideoNode};
 use crate::pipeline::{Direction, Incompatible, Inlet, Outlet, Pipeline, Route};
+use crate::serial::SerialPort;
 
 /// Which column something is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,12 +22,21 @@ pub enum End {
 impl End {
     pub fn side(&self) -> Side {
         match self {
-            Self::From(Outlet::LocalInput(_) | Outlet::LocalCapture(_))
-            | Self::To(Inlet::LocalOutput(_) | Inlet::LocalLoopback(_)) => Side::Here,
             Self::From(
-                Outlet::RemoteNewSpeaker | Outlet::RemoteOutput(_) | Outlet::RemoteCapture(_),
+                Outlet::LocalInput(_) | Outlet::LocalCapture(_) | Outlet::LocalSerial(_),
             )
-            | Self::To(Inlet::RemoteNewMic | Inlet::RemoteLoopback(_)) => Side::There,
+            | Self::To(Inlet::LocalOutput(_) | Inlet::LocalLoopback(_) | Inlet::LocalNewSerial) => {
+                Side::Here
+            }
+            Self::From(
+                Outlet::RemoteNewSpeaker
+                | Outlet::RemoteOutput(_)
+                | Outlet::RemoteCapture(_)
+                | Outlet::RemoteSerial(_),
+            )
+            | Self::To(Inlet::RemoteNewMic | Inlet::RemoteLoopback(_) | Inlet::RemoteNewSerial) => {
+                Side::There
+            }
         }
     }
 }
@@ -89,6 +99,16 @@ fn loopback_label(inventory: &Inventory, node: VideoNode) -> String {
         .map_or_else(|| node.to_string(), |d| format!("{} ({node})", d.label))
 }
 
+fn serial_label(inventory: &Inventory, port: &SerialPort) -> String {
+    inventory
+        .serial
+        .iter()
+        .find(|d| d.port == *port)
+        .map_or_else(|| port.to_string(), |d| d.label.clone())
+}
+
+const NEW_SERIAL: &str = "New virtual serial port";
+
 pub fn title(end: &End, snapshot: &Snapshot) -> String {
     match end {
         End::From(Outlet::LocalInput(name)) => input_label(&snapshot.local, name),
@@ -100,7 +120,25 @@ pub fn title(end: &End, snapshot: &Snapshot) -> String {
         End::To(Inlet::LocalOutput(name)) => output_label(&snapshot.local, name),
         End::To(Inlet::LocalLoopback(node)) => loopback_label(&snapshot.local, *node),
         End::To(Inlet::RemoteLoopback(node)) => loopback_label(&snapshot.remote, *node),
+        End::From(Outlet::LocalSerial(port)) => serial_label(&snapshot.local, port),
+        End::From(Outlet::RemoteSerial(port)) => serial_label(&snapshot.remote, port),
+        End::To(Inlet::LocalNewSerial | Inlet::RemoteNewSerial) => NEW_SERIAL.into(),
     }
+}
+
+fn serial_ports(inventory: &Inventory, outlet: fn(SerialPort) -> Outlet) -> Vec<Port> {
+    inventory
+        .serial
+        .iter()
+        .map(|d| {
+            let detail = if d.accessible {
+                "serial port · share"
+            } else {
+                "serial port · no permission (join dialout or uucp)"
+            };
+            port(End::From(outlet(d.port.clone())), &d.label, detail)
+        })
+        .collect()
 }
 
 /// The cards of one column. Ends used by a wire are always included, so a wire
@@ -128,10 +166,17 @@ pub fn ports(side: Side, snapshot: &Snapshot, pipeline: &Pipeline) -> Vec<Port> 
                     "virtual camera · show here",
                 )
             });
+            // Only worth offering if there is a port there to connect to it.
+            let new_serial = (!snapshot.remote.serial.is_empty()).then(|| {
+                let end = End::To(Inlet::LocalNewSerial);
+                port(end, NEW_SERIAL, "appears here as a serial port")
+            });
             inputs
                 .chain(outputs)
                 .chain(captures)
                 .chain(loopbacks)
+                .chain(serial_ports(&snapshot.local, Outlet::LocalSerial))
+                .chain(new_serial)
                 .collect()
         }
         Side::There => {
@@ -164,9 +209,15 @@ pub fn ports(side: Side, snapshot: &Snapshot, pipeline: &Pipeline) -> Vec<Port> 
                 let end = End::From(Outlet::RemoteCapture(d.node));
                 port(end, &d.label, "video · watch")
             });
+            let new_serial = (!snapshot.local.serial.is_empty()).then(|| {
+                let end = End::To(Inlet::RemoteNewSerial);
+                port(end, NEW_SERIAL, "appears there as a serial port")
+            });
             new.chain(outputs)
                 .chain(loopbacks)
                 .chain(captures)
+                .chain(new_serial)
+                .chain(serial_ports(&snapshot.remote, Outlet::RemoteSerial))
                 .collect()
         }
     };
@@ -207,6 +258,16 @@ pub fn describe(route: &Route, snapshot: &Snapshot) -> String {
     )
 }
 
+/// Where the virtual port made by a serial wire can be opened.
+pub fn virtual_port_path(route: &Route) -> Option<String> {
+    match route {
+        Route::SendSerial { port } | Route::ReceiveSerial { port } => {
+            Some(format!("$XDG_RUNTIME_DIR/{}", port.virtual_name()))
+        }
+        _ => None,
+    }
+}
+
 /// Whether a wire does something on the other computer, and so needs
 /// permission.
 pub fn touches_other_computer(route: &Route) -> bool {
@@ -241,6 +302,16 @@ pub fn consequence(route: &Route, snapshot: &Snapshot) -> String {
         Route::ReceiveVideo { capture, loopback } => format!(
             "Record “{}” there and show it on the virtual camera {loopback} here.",
             capture_label(&snapshot.remote, *capture)
+        ),
+        Route::SendSerial { port } => format!(
+            "Create a serial port there, at $XDG_RUNTIME_DIR/{}, connected to “{}” here.",
+            port.virtual_name(),
+            serial_label(&snapshot.local, port)
+        ),
+        Route::ReceiveSerial { port } => format!(
+            "Open “{}” there and connect it to a new serial port here, at $XDG_RUNTIME_DIR/{}.",
+            serial_label(&snapshot.remote, port),
+            port.virtual_name()
         ),
     }
 }
@@ -323,6 +394,19 @@ mod tests {
         let speakers = End::To(Inlet::LocalOutput("hp".parse().unwrap()));
         let route = join(&mic(), &speakers).unwrap();
         assert!(!touches_other_computer(&route));
+    }
+
+    #[test]
+    fn a_virtual_serial_port_is_offered_only_when_there_is_one_to_mirror() {
+        let offered = |snapshot: &Snapshot| {
+            ports(Side::Here, snapshot, &Pipeline::default())
+                .iter()
+                .any(|p| p.end == End::To(Inlet::LocalNewSerial))
+        };
+        let mut snapshot = Snapshot::default();
+        assert!(!offered(&snapshot));
+        snapshot.remote.serial = crate::serial::parse("ttyUSB0\tyes\tBoard\n");
+        assert!(offered(&snapshot));
     }
 
     #[test]

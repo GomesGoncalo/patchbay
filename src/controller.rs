@@ -9,6 +9,7 @@ use crate::devices::{AudioInput, AudioOutput};
 use crate::domain::SshHost;
 use crate::pipeline::{Direction, Pipeline, Route};
 use crate::relay::Status;
+use crate::serial::SerialDevice;
 use crate::video::devices::VideoDevices;
 
 const TICK: Duration = Duration::from_millis(500);
@@ -20,6 +21,7 @@ pub struct Inventory {
     pub inputs: Vec<AudioInput>,
     pub outputs: Vec<AudioOutput>,
     pub video: VideoDevices,
+    pub serial: Vec<SerialDevice>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

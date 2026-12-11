@@ -8,6 +8,7 @@ use thiserror::Error;
 
 use crate::domain::{ParseError, SshHost};
 use crate::pipeline::{AddError, Delay, DelayTooLong, Pipeline, Route, Settings};
+use crate::serial::{BadBaud, BadSerialPort, Baud};
 use crate::video::pipeline::Quality;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -30,6 +31,10 @@ pub enum ConfigError {
     Delay(#[from] DelayTooLong),
     #[error("config file is not valid: unknown video quality {0:?}")]
     Quality(String),
+    #[error("config file is not valid: {0}")]
+    SerialPort(#[from] BadSerialPort),
+    #[error("config file is not valid: {0}")]
+    Baud(#[from] BadBaud),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -47,6 +52,8 @@ struct StoredWire {
     delay_ms: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     quality: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    baud: Option<u32>,
 }
 
 impl StoredWire {
@@ -57,6 +64,7 @@ impl StoredWire {
             delay_ms: (settings.delay != default.delay).then(|| settings.delay.ms()),
             quality: (settings.quality != default.quality)
                 .then(|| settings.quality.name().to_owned()),
+            baud: (settings.baud != default.baud).then(|| settings.baud.rate()),
         }
     }
 
@@ -70,6 +78,7 @@ impl StoredWire {
         Ok(Settings {
             delay: Delay::from_ms(self.delay_ms.unwrap_or(0))?,
             quality,
+            baud: self.baud.map(Baud::new).transpose()?.unwrap_or_default(),
         })
     }
 }
@@ -83,6 +92,8 @@ enum StoredRoute {
     MirrorOutput { remote: String, play_on: String },
     SendVideo { capture: String, loopback: String },
     ReceiveVideo { capture: String, loopback: String },
+    SendSerial { port: String },
+    ReceiveSerial { port: String },
 }
 
 impl From<&Route> for StoredRoute {
@@ -110,12 +121,18 @@ impl From<&Route> for StoredRoute {
                 capture: capture.to_string(),
                 loopback: loopback.to_string(),
             },
+            Route::SendSerial { port } => Self::SendSerial {
+                port: port.to_string(),
+            },
+            Route::ReceiveSerial { port } => Self::ReceiveSerial {
+                port: port.to_string(),
+            },
         }
     }
 }
 
 impl TryFrom<StoredRoute> for Route {
-    type Error = ParseError;
+    type Error = ConfigError;
 
     fn try_from(stored: StoredRoute) -> Result<Self, Self::Error> {
         Ok(match stored {
@@ -140,6 +157,12 @@ impl TryFrom<StoredRoute> for Route {
             StoredRoute::ReceiveVideo { capture, loopback } => Self::ReceiveVideo {
                 capture: capture.parse()?,
                 loopback: loopback.parse()?,
+            },
+            StoredRoute::SendSerial { port } => Self::SendSerial {
+                port: port.parse()?,
+            },
+            StoredRoute::ReceiveSerial { port } => Self::ReceiveSerial {
+                port: port.parse()?,
             },
         })
     }
@@ -232,6 +255,12 @@ mod tests {
                 capture: VideoNode(1),
                 loopback: VideoNode(5),
             },
+            Route::SendSerial {
+                port: "ttyUSB0".parse().unwrap(),
+            },
+            Route::ReceiveSerial {
+                port: "ttyACM1".parse().unwrap(),
+            },
         ] {
             pipeline.add(route).unwrap();
         }
@@ -257,6 +286,7 @@ mod tests {
             Settings {
                 delay: Delay::from_ms(120).unwrap(),
                 quality: Quality::High,
+                baud: Baud::new(9600).unwrap(),
             },
         );
         let restored = Config::from_json(&config.to_json().unwrap()).unwrap();
@@ -275,6 +305,10 @@ mod tests {
         assert!(matches!(
             Config::from_json(&wire(r#""quality":"ultra""#)),
             Err(ConfigError::Quality(_))
+        ));
+        assert!(matches!(
+            Config::from_json(&wire(r#""baud":1234"#)),
+            Err(ConfigError::Baud(_))
         ));
     }
 

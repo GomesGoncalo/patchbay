@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use thiserror::Error;
 
 use crate::domain::{SinkName, SourceName, VideoNode};
+use crate::serial::{Baud, SerialPort};
 use crate::video::pipeline::Quality;
 
 /// Deliberate delay on an audio wire, used to line it up with video.
@@ -37,6 +38,7 @@ impl Delay {
 pub struct Settings {
     pub delay: Delay,
     pub quality: Quality,
+    pub baud: Baud,
 }
 
 /// Where a wire can start.
@@ -50,6 +52,8 @@ pub enum Outlet {
     RemoteOutput(SinkName),
     LocalCapture(VideoNode),
     RemoteCapture(VideoNode),
+    LocalSerial(SerialPort),
+    RemoteSerial(SerialPort),
 }
 
 /// Where a wire can end.
@@ -63,6 +67,10 @@ pub enum Inlet {
     RemoteLoopback(VideoNode),
     /// A v4l2loopback camera on this computer.
     LocalLoopback(VideoNode),
+    /// A new virtual serial port to be created on the other computer.
+    RemoteNewSerial,
+    /// A new virtual serial port to be created on this computer.
+    LocalNewSerial,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +107,12 @@ pub enum Route {
     ReceiveVideo {
         capture: VideoNode,
         loopback: VideoNode,
+    },
+    SendSerial {
+        port: SerialPort,
+    },
+    ReceiveSerial {
+        port: SerialPort,
     },
 }
 
@@ -137,6 +151,12 @@ impl Route {
                     loopback: *loopback,
                 })
             }
+            (Outlet::LocalSerial(port), Inlet::RemoteNewSerial) => {
+                Ok(Self::SendSerial { port: port.clone() })
+            }
+            (Outlet::RemoteSerial(port), Inlet::LocalNewSerial) => {
+                Ok(Self::ReceiveSerial { port: port.clone() })
+            }
             _ => Err(Incompatible),
         }
     }
@@ -150,6 +170,8 @@ impl Route {
             Self::MirrorOutput { remote, .. } => Outlet::RemoteOutput(remote.clone()),
             Self::SendVideo { capture, .. } => Outlet::LocalCapture(*capture),
             Self::ReceiveVideo { capture, .. } => Outlet::RemoteCapture(*capture),
+            Self::SendSerial { port } => Outlet::LocalSerial(port.clone()),
+            Self::ReceiveSerial { port } => Outlet::RemoteSerial(port.clone()),
         }
     }
 
@@ -161,16 +183,21 @@ impl Route {
             | Self::MirrorOutput { play_on, .. } => Inlet::LocalOutput(play_on.clone()),
             Self::SendVideo { loopback, .. } => Inlet::RemoteLoopback(*loopback),
             Self::ReceiveVideo { loopback, .. } => Inlet::LocalLoopback(*loopback),
+            Self::SendSerial { .. } => Inlet::RemoteNewSerial,
+            Self::ReceiveSerial { .. } => Inlet::LocalNewSerial,
         }
     }
 
     pub fn direction(&self) -> Direction {
         match self {
             Self::Monitor { .. } => Direction::WithinLocal,
-            Self::SendInput { .. } | Self::SendVideo { .. } => Direction::ToRemote,
+            Self::SendInput { .. } | Self::SendVideo { .. } | Self::SendSerial { .. } => {
+                Direction::ToRemote
+            }
             Self::ReceiveNewSpeaker { .. }
             | Self::MirrorOutput { .. }
-            | Self::ReceiveVideo { .. } => Direction::ToLocal,
+            | Self::ReceiveVideo { .. }
+            | Self::ReceiveSerial { .. } => Direction::ToLocal,
         }
     }
 }
@@ -259,6 +286,8 @@ mod tests {
             Outlet::RemoteOutput(sink("remote-speakers")),
             Outlet::LocalCapture(VideoNode(0)),
             Outlet::RemoteCapture(VideoNode(1)),
+            Outlet::LocalSerial("ttyUSB0".parse().unwrap()),
+            Outlet::RemoteSerial("ttyUSB1".parse().unwrap()),
         ]
     }
 
@@ -268,17 +297,19 @@ mod tests {
             Inlet::LocalOutput(sink("headphones")),
             Inlet::RemoteLoopback(VideoNode(2)),
             Inlet::LocalLoopback(VideoNode(3)),
+            Inlet::RemoteNewSerial,
+            Inlet::LocalNewSerial,
         ]
     }
 
     #[test]
-    fn only_the_six_sensible_pairs_connect() {
+    fn only_the_eight_sensible_pairs_connect() {
         let connected = outlets()
             .iter()
             .flat_map(|o| inlets().into_iter().map(move |i| Route::connect(o, &i)))
             .filter(Result::is_ok)
             .count();
-        assert_eq!(connected, 6);
+        assert_eq!(connected, 8);
     }
 
     #[test]

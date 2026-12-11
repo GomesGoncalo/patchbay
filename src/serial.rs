@@ -8,10 +8,12 @@ use std::str::FromStr;
 
 use thiserror::Error;
 
+use crate::pipeline::Route;
 use crate::process::Process;
 use crate::relay::Status;
 use crate::remote::{bash_command, quote};
 use crate::server::SessionId;
+use crate::ssh::RemoteShell;
 
 /// A serial device such as `/dev/ttyUSB0`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -259,6 +261,52 @@ impl SerialPipe {
             Status::Failed(format!("virtual port: {why}"))
         } else {
             Status::Running
+        }
+    }
+}
+
+/// A computer whose ports cannot be listed is shown as having none.
+fn list(mut command: Command) -> Vec<SerialDevice> {
+    command
+        .output()
+        .map(|output| parse(&String::from_utf8_lossy(&output.stdout)))
+        .unwrap_or_default()
+}
+
+pub fn local_devices() -> Vec<SerialDevice> {
+    list(local("bash", &["-c", LIST_SCRIPT]))
+}
+
+/// Brings serial wires to life.
+pub struct Serial {
+    pub shell: RemoteShell,
+    pub session: SessionId,
+    pub remote_has_python3: bool,
+}
+
+impl Serial {
+    pub fn remote_devices(&self) -> Vec<SerialDevice> {
+        list(self.shell.command(&bash_command(LIST_SCRIPT, &[])))
+    }
+
+    /// Fails for other kinds of route, which this does not handle.
+    pub fn start(&self, route: &Route, baud: Baud) -> Result<SerialPipe, String> {
+        match route {
+            Route::SendSerial { port } => {
+                if !self.remote_has_python3 {
+                    return Err("the other computer has no python3, which this needs".into());
+                }
+                let there = remote_virtual_port(&port.virtual_name(), self.session);
+                SerialPipe::start(
+                    device_command_here(&port.to_string(), baud, self.session),
+                    self.shell.command(&there),
+                )
+            }
+            Route::ReceiveSerial { port } => SerialPipe::start(
+                self.shell.command(&remote_device(port, baud, self.session)),
+                virtual_port_command_here(&port.virtual_name(), self.session),
+            ),
+            _ => Err("not a serial route".into()),
         }
     }
 }

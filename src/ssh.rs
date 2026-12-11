@@ -127,6 +127,7 @@ impl Session {
             capabilities: Capabilities {
                 pulse_socket: PathBuf::new(),
                 has_ffmpeg: false,
+                has_python3: false,
             },
             master,
             watchdog: None,

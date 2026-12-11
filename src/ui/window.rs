@@ -20,6 +20,7 @@ use crate::domain::SshHost;
 use crate::live::SshConnector;
 use crate::pipeline::{Delay, Pipeline, Route, Settings};
 use crate::relay::Status;
+use crate::serial::Baud;
 use crate::video::pipeline::Quality;
 
 const CLICK_TOLERANCE: f64 = 10.0;
@@ -63,6 +64,7 @@ struct Widgets {
     delay_box: gtk::Box,
     delay: gtk::SpinButton,
     quality: gtk::DropDown,
+    baud: gtk::DropDown,
     remove: gtk::Button,
 }
 
@@ -193,9 +195,13 @@ impl App {
             "1080p · 8 Mbit/s",
         ]);
         quality.set_visible(false);
+        let rates = Baud::ALL.map(|b| format!("{} baud", b.rate()));
+        let baud = gtk::DropDown::from_strings(&rates.each_ref().map(String::as_str));
+        baud.set_visible(false);
         footer.append(&info);
         footer.append(&delay_box);
         footer.append(&quality);
+        footer.append(&baud);
         footer.append(&remove);
 
         let toasts = adw::ToastOverlay::new();
@@ -247,6 +253,7 @@ impl App {
                 delay_box,
                 delay,
                 quality,
+                baud,
                 remove,
             },
         };
@@ -289,6 +296,13 @@ impl App {
         self.widgets.quality.connect_selected_notify(move |list| {
             if let Some(&quality) = Quality::ALL.get(list.selected() as usize) {
                 app.change_settings(|settings| settings.quality = quality);
+            }
+        });
+
+        let app = self.clone();
+        self.widgets.baud.connect_selected_notify(move |list| {
+            if let Some(&baud) = Baud::ALL.get(list.selected() as usize) {
+                app.change_settings(|settings| settings.baud = baud);
             }
         });
 
@@ -440,19 +454,27 @@ impl App {
 
     /// Shows the controls that apply to the selected wire.
     fn show_settings(&self, state: &State) {
+        let selected = state.selected.as_ref();
         let video = matches!(
-            state.selected,
+            selected,
             Some(Route::SendVideo { .. } | Route::ReceiveVideo { .. })
         );
-        let audio = state.selected.is_some() && !video;
+        let serial = matches!(
+            selected,
+            Some(Route::SendSerial { .. } | Route::ReceiveSerial { .. })
+        );
+        let audio = selected.is_some() && !video && !serial;
         self.widgets.delay_box.set_visible(audio);
         self.widgets.quality.set_visible(video);
-        let Some(route) = &state.selected else { return };
+        self.widgets.baud.set_visible(serial);
+        let Some(route) = selected else { return };
         let settings = state.config.pipeline.settings(route);
         self.widgets.delay.set_value(f64::from(settings.delay.ms()));
-        let position = Quality::ALL.iter().position(|q| *q == settings.quality);
-        if let Some(position) = position {
+        if let Some(position) = Quality::ALL.iter().position(|q| *q == settings.quality) {
             self.widgets.quality.set_selected(position as u32);
+        }
+        if let Some(position) = Baud::ALL.iter().position(|b| *b == settings.baud) {
+            self.widgets.baud.set_selected(position as u32);
         }
     }
 
@@ -761,7 +783,11 @@ impl App {
                     Some((_, Status::Failed(e))) => format!("failed: {e}"),
                     Some((_, Status::Stopped)) | None => "not running".to_owned(),
                 };
-                format!("{}  ({status})", model::describe(route, &state.snapshot))
+                let wire = model::describe(route, &state.snapshot);
+                match model::virtual_port_path(route) {
+                    Some(path) => format!("{wire}  ({status})\nVirtual port: {path}"),
+                    None => format!("{wire}  ({status})"),
+                }
             }
             (None, Connection::Failed(e)) => e.clone(),
             (None, _) => "Drag from a source to a destination to add a wire, \

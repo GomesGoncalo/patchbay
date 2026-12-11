@@ -13,6 +13,7 @@ runtime="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 echo "runtime=$runtime"
 command -v pactl >/dev/null && echo pactl=yes
 command -v ffmpeg >/dev/null && echo ffmpeg=yes
+command -v python3 >/dev/null && echo python3=yes
 test -S "$runtime/pulse/native" && echo pulse=yes
 true
 "#;
@@ -64,6 +65,8 @@ pub struct Capabilities {
     pub pulse_socket: PathBuf,
     /// Needed only for video.
     pub has_ffmpeg: bool,
+    /// Needed only to create a virtual serial port there.
+    pub has_python3: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -94,6 +97,7 @@ pub fn parse_probe(output: &str) -> Result<Capabilities, ProbeError> {
     Ok(Capabilities {
         pulse_socket: PathBuf::from(runtime).join("pulse/native"),
         has_ffmpeg: has("ffmpeg=yes"),
+        has_python3: has("python3=yes"),
     })
 }
 
@@ -103,12 +107,13 @@ mod tests {
 
     #[test]
     fn parses_a_capable_machine() {
-        let output = "runtime=/run/user/1000\npactl=yes\nffmpeg=yes\npulse=yes\n";
+        let output = "runtime=/run/user/1000\npactl=yes\nffmpeg=yes\npython3=yes\npulse=yes\n";
         assert_eq!(
             parse_probe(output),
             Ok(Capabilities {
                 pulse_socket: "/run/user/1000/pulse/native".into(),
                 has_ffmpeg: true,
+                has_python3: true,
             })
         );
     }
