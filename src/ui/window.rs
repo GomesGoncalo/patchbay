@@ -1,0 +1,675 @@
+//! The window: two columns of devices with wires drawn between them.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::rc::Rc;
+use std::time::Duration;
+
+use libadwaita::prelude::*;
+use libadwaita::{self as adw, gtk};
+
+use gtk::{cairo, gdk, glib};
+
+use super::model::{self, End, Port, Side};
+use super::wire::Curve;
+use crate::config::{self, Config};
+use crate::controller::{Command, Connection, Controller, Snapshot};
+use crate::domain::SshHost;
+use crate::live::SshConnector;
+use crate::pipeline::Route;
+use crate::relay::Status;
+
+const CLICK_TOLERANCE: f64 = 10.0;
+
+const CSS: &str = "
+.port { padding: 8px 12px; }
+.port.picked { outline: 3px solid @accent_color; }
+.port.compatible { outline: 2px dashed @accent_color; }
+.port.incompatible { opacity: 0.35; }
+";
+
+struct State {
+    config: Config,
+    config_path: Option<PathBuf>,
+    snapshot: Snapshot,
+    /// First end of a wire being drawn.
+    picked: Option<End>,
+    selected: Option<Route>,
+    /// Where the pointer is while dragging, in canvas coordinates.
+    pointer: Option<(f64, f64)>,
+    cards: HashMap<End, gtk::Button>,
+    shown: (Vec<Port>, Vec<Port>),
+    controller: Option<Controller>,
+}
+
+#[derive(Clone)]
+struct Widgets {
+    window: adw::ApplicationWindow,
+    toasts: adw::ToastOverlay,
+    host: gtk::Entry,
+    connect: gtk::Button,
+    here: gtk::Box,
+    there: gtk::Box,
+    there_heading: gtk::Label,
+    canvas: gtk::DrawingArea,
+    info: gtk::Label,
+    remove: gtk::Button,
+}
+
+#[derive(Clone)]
+struct App {
+    state: Rc<RefCell<State>>,
+    widgets: Widgets,
+}
+
+pub fn run() -> ExitCode {
+    let app = adw::Application::builder()
+        .application_id("io.github.lanaudio")
+        .build();
+    app.connect_activate(|app| match app.active_window() {
+        Some(window) => window.present(),
+        None => App::build(app),
+    });
+    if app.run() == glib::ExitCode::SUCCESS {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+fn column(heading: &str) -> (gtk::Box, gtk::Box, gtk::Label) {
+    let outer = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    outer.set_width_request(280);
+    let label = gtk::Label::new(Some(heading));
+    label.add_css_class("title-4");
+    let cards = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    outer.append(&label);
+    outer.append(&cards);
+    (outer, cards, label)
+}
+
+fn install_css() {
+    let provider = gtk::CssProvider::new();
+    provider.load_from_string(CSS);
+    if let Some(display) = gdk::Display::default() {
+        gtk::style_context_add_provider_for_display(
+            &display,
+            &provider,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+    }
+}
+
+impl App {
+    fn build(application: &adw::Application) {
+        install_css();
+        let config_path = config::default_path();
+        let loaded = config_path.as_deref().map(Config::load);
+        let (config, config_error) = match loaded {
+            Some(Ok(config)) => (config, None),
+            // Keep the broken file for the user to fix rather than overwrite it.
+            Some(Err(e)) => (Config::default(), Some(e.to_string())),
+            None => (Config::default(), None),
+        };
+        let config_path = config_path.filter(|_| config_error.is_none());
+
+        let host = gtk::Entry::new();
+        host.set_placeholder_text(Some("SSH host, e.g. work-laptop"));
+        host.set_width_chars(28);
+        if let Some(saved) = &config.host {
+            host.set_text(saved.as_str());
+        }
+        let connect = gtk::Button::with_label("Connect");
+
+        let header = adw::HeaderBar::new();
+        header.pack_start(&host);
+        header.pack_start(&connect);
+
+        let (here_column, here, _) = column("This computer");
+        let (there_column, there, there_heading) = column("Other computer");
+        let canvas = gtk::DrawingArea::new();
+        canvas.set_hexpand(true);
+        canvas.set_vexpand(true);
+        canvas.set_width_request(220);
+
+        let board = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        board.set_margin_top(16);
+        board.set_margin_bottom(16);
+        board.set_margin_start(16);
+        board.set_margin_end(16);
+        board.append(&here_column);
+        board.append(&canvas);
+        board.append(&there_column);
+        let scroll = gtk::ScrolledWindow::new();
+        scroll.set_child(Some(&board));
+        scroll.set_vexpand(true);
+
+        let info = gtk::Label::new(None);
+        info.set_wrap(true);
+        info.set_hexpand(true);
+        info.set_xalign(0.0);
+        let remove = gtk::Button::with_label("Remove wire");
+        remove.add_css_class("destructive-action");
+        remove.set_visible(false);
+        let footer = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        footer.set_margin_top(8);
+        footer.set_margin_bottom(8);
+        footer.set_margin_start(16);
+        footer.set_margin_end(16);
+        footer.append(&info);
+        footer.append(&remove);
+
+        let toasts = adw::ToastOverlay::new();
+        toasts.set_child(Some(&scroll));
+        let view = adw::ToolbarView::new();
+        view.add_top_bar(&header);
+        view.set_content(Some(&toasts));
+        view.add_bottom_bar(&footer);
+
+        let window = adw::ApplicationWindow::builder()
+            .application(application)
+            .title("lanaudio")
+            .default_width(960)
+            .default_height(640)
+            .content(&view)
+            .build();
+
+        let askpass = std::env::current_exe().ok();
+        let controller = Controller::spawn(move || SshConnector { askpass });
+        controller.send(Command::SetPipeline(config.pipeline.clone()));
+
+        let app = App {
+            state: Rc::new(RefCell::new(State {
+                config,
+                config_path,
+                snapshot: Snapshot::default(),
+                picked: None,
+                selected: None,
+                pointer: None,
+                cards: HashMap::new(),
+                shown: Default::default(),
+                controller: Some(controller),
+            })),
+            widgets: Widgets {
+                window,
+                toasts,
+                host,
+                connect,
+                here,
+                there,
+                there_heading,
+                canvas,
+                info,
+                remove,
+            },
+        };
+        app.wire_signals(&board);
+        app.refresh();
+        app.widgets.window.present();
+        if let Some(e) = config_error {
+            app.toast(&format!("{e}. Changes will not be saved."));
+        }
+    }
+
+    fn wire_signals(&self, board: &gtk::Box) {
+        let app = self.clone();
+        self.widgets
+            .connect
+            .connect_clicked(move |_| app.toggle_connection());
+        let app = self.clone();
+        self.widgets
+            .host
+            .connect_activate(move |_| app.toggle_connection());
+
+        let app = self.clone();
+        self.widgets.remove.connect_clicked(move |_| {
+            let selected = app.state.borrow_mut().selected.take();
+            if let Some(route) = selected {
+                app.state.borrow_mut().config.pipeline.remove(&route);
+                app.pipeline_changed();
+            }
+        });
+
+        let app = self.clone();
+        self.widgets
+            .canvas
+            .set_draw_func(move |_, cr, width, _| app.draw(cr, f64::from(width)));
+
+        let click = gtk::GestureClick::new();
+        let app = self.clone();
+        click.connect_released(move |_, _, x, y| {
+            let width = f64::from(app.widgets.canvas.width());
+            let hit = {
+                let state = app.state.borrow();
+                state
+                    .config
+                    .pipeline
+                    .routes()
+                    .iter()
+                    .filter_map(|r| Some((app.curve(&state, r, width)?.0.distance(x, y), r)))
+                    .filter(|(distance, _)| *distance <= CLICK_TOLERANCE)
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                    .map(|(_, r)| r.clone())
+            };
+            {
+                let mut state = app.state.borrow_mut();
+                state.selected = hit;
+                state.picked = None;
+            }
+            app.refresh();
+        });
+        self.widgets.canvas.add_controller(click);
+
+        // Follows the pointer during a drag so the new wire can be drawn.
+        let motion = gtk::DropControllerMotion::new();
+        let app = self.clone();
+        let origin = board.clone();
+        motion.connect_motion(move |_, x, y| {
+            let point = gtk::graphene::Point::new(x as f32, y as f32);
+            let local = origin.compute_point(&app.widgets.canvas, &point);
+            app.state.borrow_mut().pointer = local.map(|p| (f64::from(p.x()), f64::from(p.y())));
+            app.widgets.canvas.queue_draw();
+        });
+        board.add_controller(motion);
+
+        let app = self.clone();
+        glib::timeout_add_local(Duration::from_millis(150), move || {
+            let latest = app
+                .state
+                .borrow()
+                .controller
+                .as_ref()
+                .and_then(Controller::latest);
+            if let Some(snapshot) = latest {
+                if let Connection::Failed(e) = &snapshot.connection
+                    && app.state.borrow().snapshot.connection != snapshot.connection
+                {
+                    app.toast(e);
+                }
+                app.state.borrow_mut().snapshot = snapshot;
+                app.refresh();
+            }
+            // Card positions are only known after layout, so keep redrawing.
+            app.widgets.canvas.queue_draw();
+            glib::ControlFlow::Continue
+        });
+
+        let app = self.clone();
+        self.widgets.window.connect_close_request(move |_| {
+            let (controller, connecting) = {
+                let mut state = app.state.borrow_mut();
+                let connecting = state.snapshot.connection == Connection::Connecting;
+                (state.controller.take(), connecting)
+            };
+            if connecting {
+                // The worker is waiting for a login; do not freeze waiting for
+                // it. Nothing has been created on the other computer yet.
+                std::mem::forget(controller);
+            } else {
+                // Waits for the other computer to be cleaned up.
+                drop(controller);
+            }
+            glib::Propagation::Proceed
+        });
+    }
+
+    fn toast(&self, message: &str) {
+        let toast = adw::Toast::new(&glib::markup_escape_text(message));
+        toast.set_timeout(8);
+        self.widgets.toasts.add_toast(toast);
+    }
+
+    fn send(&self, command: Command) {
+        if let Some(controller) = &self.state.borrow().controller {
+            controller.send(command);
+        }
+    }
+
+    fn save(&self) {
+        let result = {
+            let state = self.state.borrow();
+            state
+                .config_path
+                .as_deref()
+                .map(|path| state.config.save(path))
+        };
+        if let Some(Err(e)) = result {
+            self.toast(&e.to_string());
+        }
+    }
+
+    fn pipeline_changed(&self) {
+        self.save();
+        let pipeline = self.state.borrow().config.pipeline.clone();
+        self.send(Command::SetPipeline(pipeline));
+        self.refresh();
+    }
+
+    fn toggle_connection(&self) {
+        let connection = self.state.borrow().snapshot.connection.clone();
+        match connection {
+            Connection::Connecting => {}
+            Connection::Connected => self.send(Command::Disconnect),
+            Connection::Disconnected | Connection::Failed(_) => {
+                match self.widgets.host.text().parse::<SshHost>() {
+                    Ok(host) => self.ask_to_connect(host),
+                    Err(e) => self.toast(&e.to_string()),
+                }
+            }
+        }
+    }
+
+    /// Connecting starts any saved wires, so those need permission first.
+    fn ask_to_connect(&self, host: SshHost) {
+        let changes: Vec<String> = {
+            let state = self.state.borrow();
+            let routes = state.config.pipeline.routes();
+            routes
+                .iter()
+                .map(|r| format!("• {}", model::consequence(r, &state.snapshot)))
+                .collect()
+        };
+        let app = self.clone();
+        let connect = move || {
+            app.state.borrow_mut().config.host = Some(host.clone());
+            app.save();
+            app.send(Command::Connect(host.clone()));
+        };
+        if changes.is_empty() {
+            connect();
+        } else {
+            let heading = "Connect and start these wires?";
+            self.ask_permission(heading, &changes.join("\n"), connect);
+        }
+    }
+
+    fn ask_permission(&self, heading: &str, body: &str, allowed: impl Fn() + 'static) {
+        let dialog = adw::AlertDialog::new(Some(heading), Some(body));
+        dialog.add_responses(&[("cancel", "Cancel"), ("allow", "Allow")]);
+        dialog.set_response_appearance("allow", adw::ResponseAppearance::Suggested);
+        dialog.set_close_response("cancel");
+        dialog.connect_response(Some("allow"), move |_, _| allowed());
+        dialog.present(Some(&self.widgets.window));
+    }
+
+    /// A card was clicked, or something was dropped on it.
+    fn choose(&self, end: End) {
+        let picked = self.state.borrow_mut().picked.take();
+        match picked {
+            None => {
+                let mut state = self.state.borrow_mut();
+                state.picked = Some(end);
+                state.selected = None;
+            }
+            Some(first) if first == end => {}
+            Some(first) => match model::join(&first, &end) {
+                Ok(route) => self.add_wire(route),
+                Err(e) => self.toast(&e.to_string()),
+            },
+        }
+        self.refresh();
+    }
+
+    fn add_wire(&self, route: Route) {
+        let (check, connected, consequence) = {
+            let state = self.state.borrow();
+            (
+                state.config.pipeline.clone().add(route.clone()),
+                state.snapshot.connection == Connection::Connected,
+                model::consequence(&route, &state.snapshot),
+            )
+        };
+        if let Err(e) = check {
+            self.toast(&e.to_string());
+            return;
+        }
+        let app = self.clone();
+        let add = move || {
+            let added = app.state.borrow_mut().config.pipeline.add(route.clone());
+            match added {
+                Ok(()) => {
+                    app.state.borrow_mut().selected = Some(route.clone());
+                    app.pipeline_changed();
+                }
+                Err(e) => app.toast(&e.to_string()),
+            }
+        };
+        // While disconnected nothing happens yet; permission is asked on connect.
+        if connected {
+            self.ask_permission("Allow this on the other computer?", &consequence, add);
+        } else {
+            add();
+        }
+    }
+
+    fn card(&self, port: &Port) -> gtk::Button {
+        let title = gtk::Label::new(Some(&port.title));
+        title.set_wrap(true);
+        title.set_max_width_chars(30);
+        let detail = gtk::Label::new(Some(port.detail));
+        detail.add_css_class("dim-label");
+        detail.add_css_class("caption");
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        content.append(&title);
+        content.append(&detail);
+        let card = gtk::Button::new();
+        card.set_child(Some(&content));
+        card.add_css_class("card");
+        card.add_css_class("port");
+
+        let app = self.clone();
+        let end = port.end.clone();
+        card.connect_clicked(move |_| app.choose(end.clone()));
+
+        let drag = gtk::DragSource::new();
+        drag.set_propagation_phase(gtk::PropagationPhase::Capture);
+        drag.set_actions(gdk::DragAction::LINK);
+        drag.connect_prepare(|_, _, _| Some(gdk::ContentProvider::for_value(&"wire".to_value())));
+        let app = self.clone();
+        let end = port.end.clone();
+        drag.connect_drag_begin(move |_, _| {
+            {
+                let mut state = app.state.borrow_mut();
+                state.picked = Some(end.clone());
+                state.selected = None;
+            }
+            app.highlight();
+        });
+        let app = self.clone();
+        drag.connect_drag_end(move |_, _, _| {
+            {
+                let mut state = app.state.borrow_mut();
+                state.picked = None;
+                state.pointer = None;
+            }
+            app.refresh();
+        });
+        card.add_controller(drag);
+
+        let drop = gtk::DropTarget::new(glib::Type::STRING, gdk::DragAction::LINK);
+        let app = self.clone();
+        let end = port.end.clone();
+        drop.connect_drop(move |_, _, _, _| {
+            app.state.borrow_mut().pointer = None;
+            app.choose(end.clone());
+            true
+        });
+        card.add_controller(drop);
+        card
+    }
+
+    /// Brings every widget up to date with the state.
+    fn refresh(&self) {
+        let (here, there) = {
+            let state = self.state.borrow();
+            let ports = |side| model::ports(side, &state.snapshot, &state.config.pipeline);
+            (ports(Side::Here), ports(Side::There))
+        };
+        // Rebuilding cards would cancel a drag, so only do it when they change.
+        if self.state.borrow().shown != (here.clone(), there.clone()) {
+            self.state.borrow_mut().cards.clear();
+            for (container, ports) in [(&self.widgets.here, &here), (&self.widgets.there, &there)] {
+                while let Some(child) = container.first_child() {
+                    container.remove(&child);
+                }
+                for port in ports {
+                    let card = self.card(port);
+                    container.append(&card);
+                    self.state.borrow_mut().cards.insert(port.end.clone(), card);
+                }
+            }
+            self.state.borrow_mut().shown = (here, there);
+        }
+        self.highlight();
+
+        let state = self.state.borrow();
+        let connection = &state.snapshot.connection;
+        self.widgets.connect.set_label(match connection {
+            Connection::Connected => "Disconnect",
+            Connection::Connecting => "Connecting…",
+            Connection::Disconnected | Connection::Failed(_) => "Connect",
+        });
+        self.widgets
+            .connect
+            .set_sensitive(*connection != Connection::Connecting);
+        let idle = matches!(connection, Connection::Disconnected | Connection::Failed(_));
+        self.widgets.host.set_sensitive(idle);
+        let heading = match (&state.config.host, connection) {
+            (Some(host), Connection::Connected) => host.to_string(),
+            _ => "Other computer".to_owned(),
+        };
+        self.widgets.there_heading.set_label(&heading);
+
+        self.widgets.remove.set_visible(state.selected.is_some());
+        let info = match (&state.selected, connection) {
+            (Some(route), _) => {
+                let status = match state.snapshot.routes.iter().find(|(r, _)| r == route) {
+                    Some((_, Status::Starting)) => "starting".to_owned(),
+                    Some((_, Status::Running)) => "running".to_owned(),
+                    Some((_, Status::Failed(e))) => format!("failed: {e}"),
+                    Some((_, Status::Stopped)) | None => "not running".to_owned(),
+                };
+                format!("{}  ({status})", model::describe(route, &state.snapshot))
+            }
+            (None, Connection::Failed(e)) => e.clone(),
+            (None, _) => "Drag from one computer to the other to add a wire, \
+                          or click both ends. Click a wire to inspect it."
+                .to_owned(),
+        };
+        self.widgets.info.set_label(&info);
+        self.widgets.canvas.queue_draw();
+    }
+
+    /// While a wire is being drawn, shows where it can go.
+    fn highlight(&self) {
+        let state = self.state.borrow();
+        for (end, card) in &state.cards {
+            for class in ["picked", "compatible", "incompatible"] {
+                card.remove_css_class(class);
+            }
+            if let Some(picked) = &state.picked {
+                card.add_css_class(if picked == end {
+                    "picked"
+                } else if model::join(picked, end).is_ok() {
+                    "compatible"
+                } else {
+                    "incompatible"
+                });
+            }
+        }
+    }
+
+    /// Vertical centre of a card in canvas coordinates.
+    fn height_of(&self, state: &State, end: &End) -> Option<f64> {
+        let card = state.cards.get(end)?;
+        let middle = gtk::graphene::Point::new(0.0, card.height() as f32 / 2.0);
+        let point = card.compute_point(&self.widgets.canvas, &middle)?;
+        Some(f64::from(point.y()))
+    }
+
+    /// The curve of a wire, and whether the audio flows towards the left.
+    fn curve(&self, state: &State, route: &Route, width: f64) -> Option<(Curve, bool)> {
+        let from = End::From(route.outlet());
+        let to = End::To(route.inlet());
+        let leftwards = from.side() == Side::There;
+        let (left, right) = if leftwards {
+            (&to, &from)
+        } else {
+            (&from, &to)
+        };
+        let curve = Curve {
+            width,
+            left_y: self.height_of(state, left)?,
+            right_y: self.height_of(state, right)?,
+        };
+        Some((curve, leftwards))
+    }
+
+    fn draw(&self, cr: &cairo::Context, width: f64) {
+        let state = self.state.borrow();
+        for route in state.config.pipeline.routes() {
+            let Some((curve, leftwards)) = self.curve(&state, route, width) else {
+                continue;
+            };
+            let status = state.snapshot.routes.iter().find(|(r, _)| r == route);
+            let (red, green, blue) = match status.map(|(_, s)| s) {
+                Some(Status::Running) => (0.18, 0.76, 0.49),
+                Some(Status::Starting) => (0.96, 0.76, 0.07),
+                Some(Status::Failed(_)) => (0.88, 0.11, 0.14),
+                Some(Status::Stopped) | None => (0.55, 0.55, 0.55),
+            };
+            cr.set_source_rgb(red, green, blue);
+            let selected = state.selected.as_ref() == Some(route);
+            cr.set_line_width(if selected { 6.0 } else { 3.0 });
+            trace(cr, curve);
+            // Failing to paint a frame is harmless; the next one retries.
+            let _ = cr.stroke();
+            arrow_head(cr, curve, leftwards);
+        }
+
+        if let (Some(picked), Some((x, y))) = (&state.picked, state.pointer)
+            && let Some(start) = self.height_of(&state, picked)
+        {
+            let start_x = match picked.side() {
+                Side::Here => 0.0,
+                Side::There => width,
+            };
+            cr.set_source_rgb(0.21, 0.52, 0.89);
+            cr.set_line_width(2.0);
+            cr.set_dash(&[6.0, 4.0], 0.0);
+            cr.move_to(start_x, start);
+            cr.line_to(x, y);
+            let _ = cr.stroke();
+            cr.set_dash(&[], 0.0);
+        }
+    }
+}
+
+fn trace(cr: &cairo::Context, curve: Curve) {
+    let middle = curve.width / 2.0;
+    cr.move_to(0.0, curve.left_y);
+    cr.curve_to(
+        middle,
+        curve.left_y,
+        middle,
+        curve.right_y,
+        curve.width,
+        curve.right_y,
+    );
+}
+
+/// A triangle at the destination end.
+fn arrow_head(cr: &cairo::Context, curve: Curve, leftwards: bool) {
+    let (x, y, back) = if leftwards {
+        (0.0, curve.left_y, 12.0)
+    } else {
+        (curve.width, curve.right_y, -12.0)
+    };
+    cr.move_to(x, y);
+    cr.line_to(x + back, y - 7.0);
+    cr.line_to(x + back, y + 7.0);
+    cr.close_path();
+    let _ = cr.fill();
+}

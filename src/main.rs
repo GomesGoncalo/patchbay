@@ -9,5 +9,5 @@ fn main() -> ExitCode {
         let kind = std::env::var("SSH_ASKPASS_PROMPT").ok();
         return askpass::run(Prompt::parse(&message, kind.as_deref()));
     }
-    ExitCode::SUCCESS
+    lanaudio::ui::run()
 }
