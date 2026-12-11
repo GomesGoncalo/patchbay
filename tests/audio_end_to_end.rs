@@ -137,3 +137,47 @@ fn the_level_meter_hears_a_tone() {
     // The tone is at -12 dB, which is 0.8 of the way up the meter.
     assert!(loudest > 0.5, "meter only reached {loudest}");
 }
+
+/// Whether `step` starts failing within a few seconds.
+fn fails_soon(mut step: impl FnMut() -> Result<(), String>) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if step().is_err() {
+            return true;
+        }
+    }
+    false
+}
+
+/// The server would otherwise carry on with another device, such as the
+/// microphone, without saying so.
+#[test]
+#[ignore = "needs an audio server"]
+fn a_stream_fails_when_its_device_goes_away() {
+    let server = AudioServer::Local;
+    let session = SessionId(std::process::id().wrapping_add(3));
+    let speaker = server::create_speaker(&server, session, 0, &Label::new("unplug test")).unwrap();
+    let sink = speaker
+        .monitor
+        .as_str()
+        .trim_end_matches(".monitor")
+        .parse()
+        .unwrap();
+    let mut recorder = PulseRecorder::open(&server, &speaker.monitor).unwrap();
+    let mut player = PulsePlayer::open(&server, &sink).unwrap();
+    let mut chunk = vec![0; bytes_for_ms(10)];
+    recorder.read(&mut chunk).unwrap();
+    player.write(&chunk).unwrap();
+
+    speaker.remove(&server).unwrap();
+
+    let silence = vec![0; chunk.len()];
+    assert!(
+        fails_soon(|| recorder.read(&mut chunk)),
+        "kept recording from something else"
+    );
+    assert!(
+        fails_soon(|| player.write(&silence)),
+        "kept playing on something else"
+    );
+}

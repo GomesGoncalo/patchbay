@@ -33,7 +33,8 @@ install -Dm644 lanaudio.desktop ~/.local/share/applications/lanaudio.desktop
 If the connection drops, because the other computer slept or the network went
 away, lanaudio reconnects and restores the wires. It never pops up a password
 dialog on its own: if the login needs one, press **Connect**. A wire that fails
-is retried, less often each time.
+is retried, less often each time. Unplugging an audio device fails its wires
+until it is back; they never switch to a different device.
 
 Cameras and serial ports are remembered by identity (`/dev/v4l/by-id`,
 `/dev/serial/by-id`), so a wire stays with its device even if `/dev/video0` and
