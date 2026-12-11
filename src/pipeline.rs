@@ -1,9 +1,43 @@
 //! The pipeline the user assembles: wires from an [`Outlet`] on one computer to
 //! an [`Inlet`] on the other.
 
+use std::collections::HashMap;
+
 use thiserror::Error;
 
 use crate::domain::{SinkName, SourceName, VideoNode};
+use crate::video::pipeline::Quality;
+
+/// Deliberate delay on an audio wire, used to line it up with video.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Delay(u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("delay can be at most {max} ms", max = Delay::MAX_MS)]
+pub struct DelayTooLong;
+
+impl Delay {
+    pub const MAX_MS: u32 = 2_000;
+
+    pub fn from_ms(ms: u32) -> Result<Self, DelayTooLong> {
+        if ms <= Self::MAX_MS {
+            Ok(Self(ms))
+        } else {
+            Err(DelayTooLong)
+        }
+    }
+
+    pub fn ms(self) -> u32 {
+        self.0
+    }
+}
+
+/// Adjustments to one wire. Each kind of wire uses the fields that apply to it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Settings {
+    pub delay: Delay,
+    pub quality: Quality,
+}
 
 /// Where a wire can start.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -140,6 +174,8 @@ pub enum AddError {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Pipeline {
     routes: Vec<Route>,
+    /// Only wires that differ from the defaults.
+    settings: HashMap<Route, Settings>,
 }
 
 impl Pipeline {
@@ -162,6 +198,23 @@ impl Pipeline {
 
     pub fn remove(&mut self, route: &Route) {
         self.routes.retain(|r| r != route);
+        self.settings.remove(route);
+    }
+
+    pub fn settings(&self, route: &Route) -> Settings {
+        self.settings.get(route).copied().unwrap_or_default()
+    }
+
+    /// Does nothing if there is no such wire.
+    pub fn set_settings(&mut self, route: &Route, settings: Settings) {
+        if !self.routes.contains(route) {
+            return;
+        }
+        if settings == Settings::default() {
+            self.settings.remove(route);
+        } else {
+            self.settings.insert(route.clone(), settings);
+        }
     }
 }
 
@@ -238,6 +291,32 @@ mod tests {
         };
         assert_eq!(pipeline.add(route.clone()), Ok(()));
         assert_eq!(pipeline.add(route), Err(AddError::Duplicate));
+    }
+
+    #[test]
+    fn settings_belong_to_a_wire_and_leave_with_it() {
+        let mut pipeline = Pipeline::default();
+        let route = Route::SendInput {
+            input: source("mic"),
+        };
+        let delayed = Settings {
+            delay: Delay::from_ms(100).unwrap(),
+            ..Settings::default()
+        };
+        pipeline.set_settings(&route, delayed);
+        assert_eq!(pipeline.settings(&route), Settings::default());
+        pipeline.add(route.clone()).unwrap();
+        pipeline.set_settings(&route, delayed);
+        assert_eq!(pipeline.settings(&route), delayed);
+        pipeline.remove(&route);
+        pipeline.add(route.clone()).unwrap();
+        assert_eq!(pipeline.settings(&route), Settings::default());
+    }
+
+    #[test]
+    fn delay_is_bounded() {
+        assert!(Delay::from_ms(Delay::MAX_MS).is_ok());
+        assert_eq!(Delay::from_ms(Delay::MAX_MS + 1), Err(DelayTooLong));
     }
 
     #[test]

@@ -8,13 +8,13 @@ use crate::audio::{Audio, AudioRoute};
 use crate::controller::{Connector, Inventory, Link};
 use crate::domain::SshHost;
 use crate::engine::{Backend, Engine, Running};
-use crate::pipeline::{Pipeline, Route};
+use crate::pipeline::{Pipeline, Route, Settings};
 use crate::relay::Status;
 use crate::server::{self, AudioServer, SessionId};
 use crate::ssh::{Options, Session};
 use crate::video::backend::{self, Video};
 use crate::video::devices::VideoDevices;
-use crate::video::pipeline::{Quality, VideoPipe};
+use crate::video::pipeline::VideoPipe;
 
 pub struct SshConnector {
     /// Program `ssh` runs when it needs a password.
@@ -52,14 +52,14 @@ impl Running for Carrier {
 impl Backend for Media {
     type Running = Carrier;
 
-    fn start(&mut self, route: &Route) -> Result<Carrier, String> {
+    fn start(&mut self, route: &Route, settings: Settings) -> Result<Carrier, String> {
         match route {
             Route::SendInput { .. }
             | Route::ReceiveNewSpeaker { .. }
-            | Route::MirrorOutput { .. } => self.audio.start(route).map(Carrier::Audio),
+            | Route::MirrorOutput { .. } => self.audio.start(route, settings).map(Carrier::Audio),
             Route::SendVideo { .. } | Route::ReceiveVideo { .. } => self
                 .video
-                .start(route, Quality::default())
+                .start(route, settings.quality)
                 .map(Carrier::Video),
         }
     }

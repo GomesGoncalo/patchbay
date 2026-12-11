@@ -1,7 +1,7 @@
 //! Keeps the running routes matching the pipeline the user has drawn.
 
 use crate::audio::{Audio, AudioRoute};
-use crate::pipeline::{Pipeline, Route};
+use crate::pipeline::{Pipeline, Route, Settings};
 use crate::relay::Status;
 
 /// Something that can bring a route to life.
@@ -9,7 +9,7 @@ pub trait Backend {
     /// Dropping this must stop the route and remove anything it created.
     type Running: Running;
 
-    fn start(&mut self, route: &Route) -> Result<Self::Running, String>;
+    fn start(&mut self, route: &Route, settings: Settings) -> Result<Self::Running, String>;
 }
 
 pub trait Running {
@@ -19,14 +19,20 @@ pub trait Running {
 impl Backend for Audio {
     type Running = AudioRoute;
 
-    fn start(&mut self, route: &Route) -> Result<AudioRoute, String> {
-        Audio::start(self, route)
+    fn start(&mut self, route: &Route, settings: Settings) -> Result<AudioRoute, String> {
+        Audio::start(self, route, settings)
     }
 }
 
 pub struct Engine<B: Backend> {
     backend: B,
-    active: Vec<(Route, Result<B::Running, String>)>,
+    active: Vec<Active<B>>,
+}
+
+struct Active<B: Backend> {
+    route: Route,
+    settings: Settings,
+    running: Result<B::Running, String>,
 }
 
 impl<B: Backend> Engine<B> {
@@ -41,15 +47,21 @@ impl<B: Backend> Engine<B> {
         &self.backend
     }
 
-    /// Stops routes that were removed and starts new ones. Routes present both
-    /// before and after are left alone, including failed ones.
+    /// Stops routes that were removed and starts new ones. A route whose
+    /// settings changed is restarted. Others are left alone, even failed ones.
     pub fn apply(&mut self, pipeline: &Pipeline) {
-        self.active
-            .retain(|(route, _)| pipeline.routes().contains(route));
+        self.active.retain(|a| {
+            pipeline.routes().contains(&a.route) && pipeline.settings(&a.route) == a.settings
+        });
         for route in pipeline.routes() {
-            if !self.active.iter().any(|(active, _)| active == route) {
-                let running = self.backend.start(route);
-                self.active.push((route.clone(), running));
+            if !self.active.iter().any(|a| a.route == *route) {
+                let settings = pipeline.settings(route);
+                let running = self.backend.start(route, settings);
+                self.active.push(Active {
+                    route: route.clone(),
+                    settings,
+                    running,
+                });
             }
         }
     }
@@ -57,12 +69,12 @@ impl<B: Backend> Engine<B> {
     pub fn statuses(&self) -> Vec<(Route, Status)> {
         self.active
             .iter()
-            .map(|(route, running)| {
-                let status = match running {
+            .map(|active| {
+                let status = match &active.running {
                     Ok(running) => running.status(),
                     Err(e) => Status::Failed(e.clone()),
                 };
-                (route.clone(), status)
+                (active.route.clone(), status)
             })
             .collect()
     }
@@ -74,6 +86,7 @@ mod tests {
     use std::rc::Rc;
 
     use super::*;
+    use crate::pipeline::Delay;
 
     type Log = Rc<RefCell<Vec<String>>>;
 
@@ -96,7 +109,7 @@ mod tests {
     impl Backend for Fake {
         type Running = FakeRoute;
 
-        fn start(&mut self, route: &Route) -> Result<FakeRoute, String> {
+        fn start(&mut self, route: &Route, _: Settings) -> Result<FakeRoute, String> {
             let Route::SendInput { input } = route else {
                 return Err("unsupported".into());
             };
@@ -126,6 +139,21 @@ mod tests {
         engine.apply(&pipeline(&[send("a"), send("b")]));
         engine.apply(&pipeline(&[send("b"), send("c")]));
         assert_eq!(*log.borrow(), ["start a", "start b", "stop a", "start c"]);
+    }
+
+    #[test]
+    fn changing_a_setting_restarts_only_that_route() {
+        let log = Log::default();
+        let mut engine = Engine::new(Fake(Rc::clone(&log)));
+        let mut wanted = pipeline(&[send("a"), send("b")]);
+        engine.apply(&wanted);
+        let delayed = Settings {
+            delay: Delay::from_ms(50).unwrap(),
+            ..Settings::default()
+        };
+        wanted.set_settings(&send("b"), delayed);
+        engine.apply(&wanted);
+        assert_eq!(*log.borrow(), ["start a", "start b", "stop b", "start b"]);
     }
 
     #[test]

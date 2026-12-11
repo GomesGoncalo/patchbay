@@ -18,8 +18,9 @@ use crate::config::{self, Config};
 use crate::controller::{Command, Connection, Controller, Snapshot};
 use crate::domain::SshHost;
 use crate::live::SshConnector;
-use crate::pipeline::{Pipeline, Route};
+use crate::pipeline::{Delay, Pipeline, Route, Settings};
 use crate::relay::Status;
+use crate::video::pipeline::Quality;
 
 const CLICK_TOLERANCE: f64 = 10.0;
 
@@ -59,6 +60,9 @@ struct Widgets {
     there_hint: gtk::Label,
     canvas: gtk::DrawingArea,
     info: gtk::Label,
+    delay_box: gtk::Box,
+    delay: gtk::SpinButton,
+    quality: gtk::DropDown,
     remove: gtk::Button,
 }
 
@@ -177,7 +181,21 @@ impl App {
         footer.set_margin_bottom(8);
         footer.set_margin_start(16);
         footer.set_margin_end(16);
+        let delay = gtk::SpinButton::with_range(0.0, f64::from(Delay::MAX_MS), 10.0);
+        delay.set_tooltip_text(Some("Delay this audio to line it up with video"));
+        let delay_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        delay_box.append(&gtk::Label::new(Some("Delay (ms)")));
+        delay_box.append(&delay);
+        delay_box.set_visible(false);
+        let quality = gtk::DropDown::from_strings(&[
+            "480p · 1 Mbit/s",
+            "720p · 4 Mbit/s",
+            "1080p · 8 Mbit/s",
+        ]);
+        quality.set_visible(false);
         footer.append(&info);
+        footer.append(&delay_box);
+        footer.append(&quality);
         footer.append(&remove);
 
         let toasts = adw::ToastOverlay::new();
@@ -229,6 +247,9 @@ impl App {
                 there_hint,
                 canvas,
                 info,
+                delay_box,
+                delay,
+                quality,
                 remove,
             },
         };
@@ -259,6 +280,20 @@ impl App {
         self.widgets
             .load
             .connect_clicked(move |_| app.choose_file_to_load());
+
+        let app = self.clone();
+        self.widgets.delay.connect_value_changed(move |spin| {
+            // The range of the widget keeps this within bounds.
+            if let Ok(delay) = Delay::from_ms(spin.value_as_int().unsigned_abs()) {
+                app.change_settings(|settings| settings.delay = delay);
+            }
+        });
+        let app = self.clone();
+        self.widgets.quality.connect_selected_notify(move |list| {
+            if let Some(&quality) = Quality::ALL.get(list.selected() as usize) {
+                app.change_settings(|settings| settings.quality = quality);
+            }
+        });
 
         let app = self.clone();
         self.widgets.remove.connect_clicked(move |_| {
@@ -382,6 +417,46 @@ impl App {
         let pipeline = self.state.borrow().config.pipeline.clone();
         self.send(Command::SetPipeline(pipeline));
         self.refresh();
+    }
+
+    /// Changes the selected wire. Does nothing if the value is already so,
+    /// which is the case when the widgets are only being filled in.
+    fn change_settings(&self, change: impl FnOnce(&mut Settings)) {
+        {
+            // Busy means this was called while filling in the widgets.
+            let Ok(mut state) = self.state.try_borrow_mut() else {
+                return;
+            };
+            let Some(route) = state.selected.clone() else {
+                return;
+            };
+            let before = state.config.pipeline.settings(&route);
+            let mut after = before;
+            change(&mut after);
+            if after == before {
+                return;
+            }
+            state.config.pipeline.set_settings(&route, after);
+        }
+        self.pipeline_changed();
+    }
+
+    /// Shows the controls that apply to the selected wire.
+    fn show_settings(&self, state: &State) {
+        let video = matches!(
+            state.selected,
+            Some(Route::SendVideo { .. } | Route::ReceiveVideo { .. })
+        );
+        let audio = state.selected.is_some() && !video;
+        self.widgets.delay_box.set_visible(audio);
+        self.widgets.quality.set_visible(video);
+        let Some(route) = &state.selected else { return };
+        let settings = state.config.pipeline.settings(route);
+        self.widgets.delay.set_value(f64::from(settings.delay.ms()));
+        let position = Quality::ALL.iter().position(|q| *q == settings.quality);
+        if let Some(position) = position {
+            self.widgets.quality.set_selected(position as u32);
+        }
     }
 
     fn toggle_connection(&self) {
@@ -678,6 +753,7 @@ impl App {
         }
 
         self.widgets.remove.set_visible(state.selected.is_some());
+        self.show_settings(&state);
         let info = match (&state.selected, connection) {
             (Some(route), _) => {
                 let status = match state.snapshot.routes.iter().find(|(r, _)| r == route) {

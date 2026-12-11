@@ -3,7 +3,7 @@
 
 use crate::domain::{SinkName, SourceName};
 use crate::engine::Running;
-use crate::pipeline::Route;
+use crate::pipeline::{Route, Settings};
 use crate::pulse::{PulsePlayer, PulseRecorder};
 use crate::relay::{Relay, Status, Timing};
 use crate::server::{self, AudioServer, Label, SessionId, VirtualMic, VirtualSpeaker};
@@ -62,18 +62,25 @@ impl Audio {
     }
 
     /// Records `source` on one server and plays it into `sink` on another.
-    fn relay(from: (&AudioServer, SourceName), into: (&AudioServer, SinkName)) -> Relay {
+    fn relay(
+        from: (&AudioServer, SourceName),
+        into: (&AudioServer, SinkName),
+        settings: Settings,
+    ) -> Relay {
         let (from_server, source) = (from.0.clone(), from.1);
         let (into_server, sink) = (into.0.clone(), into.1);
         Relay::start(
-            Timing::default(),
+            Timing {
+                delay_ms: settings.delay.ms(),
+                ..Timing::default()
+            },
             move || PulseRecorder::open(&from_server, &source),
             move || PulsePlayer::open(&into_server, &sink),
         )
     }
 
     /// Fails for video routes, which this does not handle.
-    pub fn start(&mut self, route: &Route) -> Result<AudioRoute, String> {
+    pub fn start(&mut self, route: &Route, settings: Settings) -> Result<AudioRoute, String> {
         let (relay, created) = match route {
             Route::SendInput { input } => {
                 let label = server::list_inputs(&self.local)
@@ -89,6 +96,7 @@ impl Audio {
                 let relay = Self::relay(
                     (&self.local, input.clone()),
                     (&self.remote, mic.feed.clone()),
+                    settings,
                 );
                 (relay, Created::Mic(mic))
             }
@@ -106,6 +114,7 @@ impl Audio {
                 let relay = Self::relay(
                     (&self.remote, speaker.monitor.clone()),
                     (&self.local, play_on.clone()),
+                    settings,
                 );
                 (relay, Created::Speaker(speaker))
             }
@@ -116,7 +125,11 @@ impl Audio {
                     .find(|device| device.name == *remote)
                     .ok_or_else(|| format!("{remote} is not there any more"))?
                     .monitor;
-                let relay = Self::relay((&self.remote, monitor), (&self.local, play_on.clone()));
+                let relay = Self::relay(
+                    (&self.remote, monitor),
+                    (&self.local, play_on.clone()),
+                    settings,
+                );
                 (relay, Created::Nothing)
             }
             Route::SendVideo { .. } | Route::ReceiveVideo { .. } => {

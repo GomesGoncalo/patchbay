@@ -30,6 +30,20 @@ pub struct Format {
 }
 
 impl Quality {
+    pub const ALL: [Self; 3] = [Self::Low, Self::Medium, Self::High];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|q| q.name() == name)
+    }
+
     pub fn format(self) -> Format {
         let (width, height, kbit_per_second) = match self {
             Self::Low => (640, 480, 1_000),

@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::domain::{ParseError, SshHost};
-use crate::pipeline::{AddError, Pipeline, Route};
+use crate::pipeline::{AddError, Delay, DelayTooLong, Pipeline, Route, Settings};
+use crate::video::pipeline::Quality;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Config {
@@ -25,13 +26,52 @@ pub enum ConfigError {
     Value(#[from] ParseError),
     #[error("config file is not valid: {0}")]
     Wire(#[from] AddError),
+    #[error("config file is not valid: {0}")]
+    Delay(#[from] DelayTooLong),
+    #[error("config file is not valid: unknown video quality {0:?}")]
+    Quality(String),
 }
 
 #[derive(Serialize, Deserialize)]
 struct Stored {
     host: Option<String>,
     #[serde(default)]
-    routes: Vec<StoredRoute>,
+    routes: Vec<StoredWire>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredWire {
+    #[serde(flatten)]
+    route: StoredRoute,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    delay_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    quality: Option<String>,
+}
+
+impl StoredWire {
+    fn new(route: &Route, settings: Settings) -> Self {
+        let default = Settings::default();
+        Self {
+            route: route.into(),
+            delay_ms: (settings.delay != default.delay).then(|| settings.delay.ms()),
+            quality: (settings.quality != default.quality)
+                .then(|| settings.quality.name().to_owned()),
+        }
+    }
+
+    fn settings(&self) -> Result<Settings, ConfigError> {
+        let quality = match &self.quality {
+            None => Quality::default(),
+            Some(name) => {
+                Quality::from_name(name).ok_or_else(|| ConfigError::Quality(name.clone()))?
+            }
+        };
+        Ok(Settings {
+            delay: Delay::from_ms(self.delay_ms.unwrap_or(0))?,
+            quality,
+        })
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -101,8 +141,11 @@ impl Config {
         let stored: Stored = serde_json::from_str(json)?;
         let host = stored.host.map(|h| h.parse()).transpose()?;
         let mut pipeline = Pipeline::default();
-        for route in stored.routes {
-            pipeline.add(route.try_into()?)?;
+        for wire in stored.routes {
+            let settings = wire.settings()?;
+            let route = Route::try_from(wire.route)?;
+            pipeline.add(route.clone())?;
+            pipeline.set_settings(&route, settings);
         }
         Ok(Self { host, pipeline })
     }
@@ -110,7 +153,12 @@ impl Config {
     pub fn to_json(&self) -> Result<String, ConfigError> {
         let stored = Stored {
             host: self.host.as_ref().map(ToString::to_string),
-            routes: self.pipeline.routes().iter().map(Into::into).collect(),
+            routes: self
+                .pipeline
+                .routes()
+                .iter()
+                .map(|route| StoredWire::new(route, self.pipeline.settings(route)))
+                .collect(),
         };
         Ok(serde_json::to_string_pretty(&stored)?)
     }
@@ -185,6 +233,36 @@ mod tests {
         let config = sample();
         let restored = Config::from_json(&config.to_json().unwrap()).unwrap();
         assert_eq!(restored, config);
+    }
+
+    #[test]
+    fn wire_settings_survive_a_round_trip() {
+        let mut config = sample();
+        let route = config.pipeline.routes()[0].clone();
+        config.pipeline.set_settings(
+            &route,
+            Settings {
+                delay: Delay::from_ms(120).unwrap(),
+                quality: Quality::High,
+            },
+        );
+        let restored = Config::from_json(&config.to_json().unwrap()).unwrap();
+        assert_eq!(restored, config);
+    }
+
+    #[test]
+    fn bad_settings_are_rejected() {
+        let wire = |extra| {
+            format!(r#"{{"host":null,"routes":[{{"kind":"send_input","input":"m",{extra}}}]}}"#)
+        };
+        assert!(matches!(
+            Config::from_json(&wire(r#""delay_ms":999999"#)),
+            Err(ConfigError::Delay(_))
+        ));
+        assert!(matches!(
+            Config::from_json(&wire(r#""quality":"ultra""#)),
+            Err(ConfigError::Quality(_))
+        ));
     }
 
     #[test]
