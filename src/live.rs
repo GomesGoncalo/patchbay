@@ -15,6 +15,8 @@ use crate::ssh::{Options, Session};
 pub struct SshConnector {
     /// Program `ssh` runs when it needs a password.
     pub askpass: Option<PathBuf>,
+    /// Alternative to `~/.ssh/config`.
+    pub config_file: Option<PathBuf>,
 }
 
 pub struct SshLink {
@@ -46,7 +48,7 @@ impl Connector for SshConnector {
             host: host.clone(),
             session: new_session_id(),
             askpass: self.askpass.clone(),
-            config_file: None,
+            config_file: self.config_file.clone(),
         })
         .map_err(|e| e.to_string())?;
         let remote = session.audio_server();

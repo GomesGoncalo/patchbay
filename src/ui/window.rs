@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
 use std::time::Duration;
@@ -10,7 +10,7 @@ use std::time::Duration;
 use libadwaita::prelude::*;
 use libadwaita::{self as adw, gtk};
 
-use gtk::{cairo, gdk, glib};
+use gtk::{cairo, gdk, gio, glib};
 
 use super::model::{self, End, Port, Side};
 use super::wire::Curve;
@@ -18,7 +18,7 @@ use crate::config::{self, Config};
 use crate::controller::{Command, Connection, Controller, Snapshot};
 use crate::domain::SshHost;
 use crate::live::SshConnector;
-use crate::pipeline::Route;
+use crate::pipeline::{Pipeline, Route};
 use crate::relay::Status;
 
 const CLICK_TOLERANCE: f64 = 10.0;
@@ -50,6 +50,8 @@ struct Widgets {
     toasts: adw::ToastOverlay,
     host: gtk::Entry,
     connect: gtk::Button,
+    load: gtk::Button,
+    save: gtk::Button,
     here: gtk::Box,
     there: gtk::Box,
     there_heading: gtk::Label,
@@ -126,6 +128,12 @@ impl App {
         let header = adw::HeaderBar::new();
         header.pack_start(&host);
         header.pack_start(&connect);
+        let save = gtk::Button::with_label("Save…");
+        save.set_tooltip_text(Some("Save this setup to a file"));
+        let load = gtk::Button::with_label("Load…");
+        load.set_tooltip_text(Some("Load a setup from a file"));
+        header.pack_end(&save);
+        header.pack_end(&load);
 
         let (here_column, here, _) = column("This computer");
         let (there_column, there, there_heading) = column("Other computer");
@@ -177,7 +185,11 @@ impl App {
             .build();
 
         let askpass = std::env::current_exe().ok();
-        let controller = Controller::spawn(move || SshConnector { askpass });
+        let config_file = std::env::var_os("LANAUDIO_SSH_CONFIG").map(PathBuf::from);
+        let controller = Controller::spawn(move || SshConnector {
+            askpass,
+            config_file,
+        });
         controller.send(Command::SetPipeline(config.pipeline.clone()));
 
         let app = App {
@@ -197,6 +209,8 @@ impl App {
                 toasts,
                 host,
                 connect,
+                load,
+                save,
                 here,
                 there,
                 there_heading,
@@ -208,6 +222,7 @@ impl App {
         app.wire_signals(&board);
         app.refresh();
         app.widgets.window.present();
+        app.widgets.host.grab_focus();
         if let Some(e) = config_error {
             app.toast(&format!("{e}. Changes will not be saved."));
         }
@@ -222,6 +237,15 @@ impl App {
         self.widgets
             .host
             .connect_activate(move |_| app.toggle_connection());
+
+        let app = self.clone();
+        self.widgets
+            .save
+            .connect_clicked(move |_| app.choose_file_to_save());
+        let app = self.clone();
+        self.widgets
+            .load
+            .connect_clicked(move |_| app.choose_file_to_load());
 
         let app = self.clone();
         self.widgets.remove.connect_clicked(move |_| {
@@ -363,25 +387,115 @@ impl App {
 
     /// Connecting starts any saved wires, so those need permission first.
     fn ask_to_connect(&self, host: SshHost) {
-        let changes: Vec<String> = {
-            let state = self.state.borrow();
-            let routes = state.config.pipeline.routes();
-            routes
-                .iter()
-                .map(|r| format!("• {}", model::consequence(r, &state.snapshot)))
-                .collect()
-        };
+        let changes = self.consequences(&self.state.borrow().config.pipeline);
         let app = self.clone();
         let connect = move || {
             app.state.borrow_mut().config.host = Some(host.clone());
             app.save();
             app.send(Command::Connect(host.clone()));
         };
-        if changes.is_empty() {
-            connect();
-        } else {
-            let heading = "Connect and start these wires?";
-            self.ask_permission(heading, &changes.join("\n"), connect);
+        match changes {
+            None => connect(),
+            Some(changes) => {
+                self.ask_permission("Connect and start these wires?", &changes, connect);
+            }
+        }
+    }
+
+    /// A bulleted list of what the wires will do, if there are any.
+    fn consequences(&self, pipeline: &Pipeline) -> Option<String> {
+        let state = self.state.borrow();
+        let lines: Vec<String> = pipeline
+            .routes()
+            .iter()
+            .map(|r| format!("• {}", model::consequence(r, &state.snapshot)))
+            .collect();
+        (!lines.is_empty()).then(|| lines.join("\n"))
+    }
+
+    fn file_dialog(title: &str) -> gtk::FileDialog {
+        let json = gtk::FileFilter::new();
+        json.set_name(Some("lanaudio setups (*.json)"));
+        json.add_pattern("*.json");
+        let filters = gio::ListStore::new::<gtk::FileFilter>();
+        filters.append(&json);
+        gtk::FileDialog::builder()
+            .title(title)
+            .filters(&filters)
+            .initial_name("lanaudio.json")
+            .build()
+    }
+
+    fn choose_file_to_save(&self) {
+        let app = self.clone();
+        Self::file_dialog("Save setup").save(
+            Some(&self.widgets.window),
+            gio::Cancellable::NONE,
+            // An error here means the user dismissed the dialog.
+            move |chosen| {
+                if let Some(path) = chosen.ok().and_then(|file| file.path()) {
+                    app.save_to(&path);
+                }
+            },
+        );
+    }
+
+    fn save_to(&self, path: &Path) {
+        let result = {
+            let state = self.state.borrow();
+            let mut config = state.config.clone();
+            // Include a host that has been typed but not connected to yet.
+            if let Ok(host) = self.widgets.host.text().parse() {
+                config.host = Some(host);
+            }
+            config.save(path)
+        };
+        match result {
+            Ok(()) => self.toast(&format!("Saved {}", path.display())),
+            Err(e) => self.toast(&e.to_string()),
+        }
+    }
+
+    fn choose_file_to_load(&self) {
+        let app = self.clone();
+        Self::file_dialog("Load setup").open(
+            Some(&self.widgets.window),
+            gio::Cancellable::NONE,
+            move |chosen| {
+                if let Some(path) = chosen.ok().and_then(|file| file.path()) {
+                    match Config::load(&path) {
+                        Ok(config) => app.use_config(config),
+                        Err(e) => app.toast(&e.to_string()),
+                    }
+                }
+            },
+        );
+    }
+
+    /// Replaces the wires, and the host too unless a connection is in use.
+    fn use_config(&self, loaded: Config) {
+        let connection = self.state.borrow().snapshot.connection.clone();
+        let connected = matches!(connection, Connection::Connected | Connection::Connecting);
+        let changes = self.consequences(&loaded.pipeline);
+        let app = self.clone();
+        let apply = move || {
+            {
+                let mut state = app.state.borrow_mut();
+                state.config.pipeline = loaded.pipeline.clone();
+                state.selected = None;
+                state.picked = None;
+                if !connected && let Some(host) = &loaded.host {
+                    state.config.host = Some(host.clone());
+                    app.widgets.host.set_text(host.as_str());
+                }
+            }
+            app.pipeline_changed();
+        };
+        match changes {
+            Some(changes) if connected => {
+                self.ask_permission("Replace the running wires?", &changes, apply);
+            }
+            _ => apply(),
         }
     }
 
