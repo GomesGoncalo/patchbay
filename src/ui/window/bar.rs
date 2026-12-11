@@ -108,7 +108,6 @@ impl Bar {
         baud.set_visible(false);
         footer.append(&volume_box);
         footer.append(&delay_box);
-        footer.append(&buffer_box);
         footer.append(&quality);
         let mirror = gtk::CheckButton::with_label("Mirror");
         mirror.set_tooltip_text(Some("Flip the picture left to right"));
@@ -163,7 +162,14 @@ impl Bar {
         info.set_margin_top(8);
         info.set_margin_start(16);
         info.set_margin_end(16);
+        // On a row of its own: beside the other controls, it would make the
+        // window wider than most screens leave room for.
+        buffer_box.set_halign(gtk::Align::End);
+        buffer_box.set_margin_top(8);
+        buffer_box.set_margin_start(16);
+        buffer_box.set_margin_end(16);
         bottom.append(&info);
+        bottom.append(&buffer_box);
         bottom.append(&footer);
         let widgets = Self {
             info,
