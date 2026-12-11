@@ -53,8 +53,9 @@ flowchart LR
     LocalClipboard --> ShareClipboard --> RemoteClipboard
 ```
 
-Each route also has `Settings` (delay, quality, mirror, mute, volume, baud). The
-types parse their input at construction (`Delay`, `Volume`, `Baud`, `SshHost`,
+Each route also has `Settings` (delay, quality, mirror, mute, volume, baud,
+buffering). The types parse their input at construction (`Delay`, `Volume`,
+`Margin`, `Backlog`, `Baud`, `SshHost`,
 `CapturePath`, ...), so code deeper in never re-validates.
 
 ## Keeping wires alive

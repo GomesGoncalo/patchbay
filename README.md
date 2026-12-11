@@ -100,7 +100,8 @@ wire.
 Working wires carry a small label with their bitrate, plus the frame rate for
 video. An audio wire says **dropping** when the network can't keep up. Select a wire for the details, including how much it has
 carried, how long it has been up, and any audio dropped to keep the delay down.
-It also draws the speed over the last minute as a row of bars, so a stall shows as a dip.
+For audio it also shows the buffer in use right now: the margin and backlog, and
+whether they are fixed or adaptive. It also draws the speed over the last minute as a row of bars, so a stall shows as a dip.
 
 ## Notifications
 
@@ -157,9 +158,18 @@ If a camera or capture card also has sound, selecting its video wire offers
 **Also send its audio**. That adds an ordinary, separate wire, which you can
 delay or remove on its own.
 
-Wire settings: audio has a volume (up to 150%, to boost a quiet source) and can
-be delayed (to line it up with video), video has four
+Wire settings: audio has a volume (up to 150%, to boost a quiet source), can
+be delayed (to line it up with video) and has a buffer, video has four
 quality levels, and serial ports have a baud rate.
+
+An audio wire's buffer is set per wire, and changing it does not interrupt the
+wire. **Fixed** uses the two numbers you set: the *margin* is audio held back
+before playing resumes after it ran dry (0 plays as soon as there is audio), and
+the *backlog* is how much may queue before the oldest audio is dropped, so the
+longest stall of the link that is ridden out (80 ms to start with). **Adaptive**
+grows the margin (from 40 ms, up to 300 ms) when audio is late or dropped and
+gives 5 ms back after 10 s without trouble, with a backlog of 80 ms on top. Your
+fixed numbers are kept while a wire is adaptive. Video wires have no such buffer.
 
 ## What is needed
 

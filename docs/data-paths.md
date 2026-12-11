@@ -14,13 +14,22 @@ patchbay talks to it like a local client.
 ```mermaid
 flowchart LR
     rec["Recorder<br/>local: platform AudioHost<br/>remote: PulseRecorder via<br/>forwarded socket"]
-    buf[("LatencyBuffer<br/>about 80 ms max;<br/>drops the oldest")]
+    buf[("LatencyBuffer<br/>margin + backlog, per wire;<br/>drops the oldest")]
     play["Player<br/>local: platform AudioHost<br/>remote: PulsePlayer via<br/>forwarded socket"]
     rec -- "record thread<br/>10 ms chunks" --> buf -- "play thread<br/>mute, volume, delay applied" --> play
 ```
 
 Recording and playback run on separate threads. If playback stalls (a network
 hiccup), old audio is dropped instead of queued, so delay never builds up.
+
+The buffer is as big as the sync delay, plus a *margin* and a *backlog*, both
+set per wire (see [decision 0003](decisions/0003-adaptive-audio-buffer.md)). The
+play thread works out when the player has run dry, by keeping the time at which
+what it was given runs out. When audio arrives after that, it counts an
+underrun and waits for the margin to build up before resuming. On an adaptive
+wire, an underrun or a drop grows the margin (`adaptive::Jitter`), and a calm
+link gives it back slowly; the buffer is resized to follow. The counters carry
+the margin and backlog in use, which the UI shows.
 
 For a new virtual microphone or speaker, `pactl` creates the device on the other
 computer first, and it is removed when the wire stops. When a wire fails because
