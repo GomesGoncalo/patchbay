@@ -1,7 +1,7 @@
 //! What the pipeline editor shows, worked out without any widgets.
 
 use crate::controller::{Connection, Inventory, Snapshot};
-use crate::domain::{SinkName, SourceName, VideoNode};
+use crate::domain::{CapturePath, SinkName, SourceName, VideoNode};
 use crate::pipeline::{Direction, Incompatible, Inlet, Outlet, Pipeline, Route};
 use crate::serial::SerialPort;
 
@@ -81,13 +81,13 @@ fn output_label(inventory: &Inventory, name: &SinkName) -> String {
         .map_or_else(|| name.to_string(), |d| d.label.clone())
 }
 
-fn capture_label(inventory: &Inventory, node: VideoNode) -> String {
+fn capture_label(inventory: &Inventory, path: &CapturePath) -> String {
     inventory
         .video
         .captures
         .iter()
-        .find(|d| d.node == node)
-        .map_or_else(|| node.to_string(), |d| d.label.clone())
+        .find(|d| d.path == *path)
+        .map_or_else(|| path.to_string(), |d| d.label.clone())
 }
 
 fn loopback_label(inventory: &Inventory, node: VideoNode) -> String {
@@ -114,8 +114,8 @@ pub fn title(end: &End, snapshot: &Snapshot) -> String {
         End::From(Outlet::LocalInput(name)) => input_label(&snapshot.local, name),
         End::From(Outlet::RemoteNewSpeaker) => "New virtual speaker".into(),
         End::From(Outlet::RemoteOutput(name)) => output_label(&snapshot.remote, name),
-        End::From(Outlet::LocalCapture(node)) => capture_label(&snapshot.local, *node),
-        End::From(Outlet::RemoteCapture(node)) => capture_label(&snapshot.remote, *node),
+        End::From(Outlet::LocalCapture(path)) => capture_label(&snapshot.local, path),
+        End::From(Outlet::RemoteCapture(path)) => capture_label(&snapshot.remote, path),
         End::To(Inlet::RemoteNewMic) => "New virtual microphone".into(),
         End::To(Inlet::LocalOutput(name)) => output_label(&snapshot.local, name),
         End::To(Inlet::LocalLoopback(node)) => loopback_label(&snapshot.local, *node),
@@ -155,7 +155,7 @@ pub fn ports(side: Side, snapshot: &Snapshot, pipeline: &Pipeline) -> Vec<Port> 
                 port(end, &d.label, "output · play here")
             });
             let captures = snapshot.local.video.captures.iter().map(|d| {
-                let end = End::From(Outlet::LocalCapture(d.node));
+                let end = End::From(Outlet::LocalCapture(d.path.clone()));
                 port(end, &d.label, "video · send")
             });
             let loopbacks = snapshot.local.video.loopbacks.iter().map(|d| {
@@ -206,7 +206,7 @@ pub fn ports(side: Side, snapshot: &Snapshot, pipeline: &Pipeline) -> Vec<Port> 
                 )
             });
             let captures = snapshot.remote.video.captures.iter().map(|d| {
-                let end = End::From(Outlet::RemoteCapture(d.node));
+                let end = End::From(Outlet::RemoteCapture(d.path.clone()));
                 port(end, &d.label, "video · watch")
             });
             let new_serial = (!snapshot.local.serial.is_empty()).then(|| {
@@ -279,6 +279,51 @@ pub fn describe(route: &Route, snapshot: &Snapshot) -> String {
     )
 }
 
+/// A wire that names a device by its number, renamed to the stable path of the
+/// device that has that number now. Setups saved by earlier versions, or edited
+/// by hand, are moved over this way.
+pub fn pinned(route: &Route, snapshot: &Snapshot) -> Option<Route> {
+    let capture = |inventory: &Inventory, old: &CapturePath| {
+        inventory
+            .video
+            .captures
+            .iter()
+            .find(|d| d.node.to_string() == old.as_str() && d.path != *old)
+            .map(|d| d.path.clone())
+    };
+    let serial = |inventory: &Inventory, old: &SerialPort| {
+        inventory
+            .serial
+            .iter()
+            .find(|d| d.node == *old && d.port != *old)
+            .map(|d| d.port.clone())
+    };
+    let (local, remote) = (&snapshot.local, &snapshot.remote);
+    Some(match route {
+        Route::SendVideo {
+            capture: old,
+            loopback,
+        } => Route::SendVideo {
+            capture: capture(local, old)?,
+            loopback: *loopback,
+        },
+        Route::ReceiveVideo {
+            capture: old,
+            loopback,
+        } => Route::ReceiveVideo {
+            capture: capture(remote, old)?,
+            loopback: *loopback,
+        },
+        Route::SendSerial { port } => Route::SendSerial {
+            port: serial(local, port)?,
+        },
+        Route::ReceiveSerial { port } => Route::ReceiveSerial {
+            port: serial(remote, port)?,
+        },
+        _ => return None,
+    })
+}
+
 /// Where the virtual port made by a serial wire can be opened.
 pub fn virtual_port_path(route: &Route) -> Option<String> {
     match route {
@@ -318,11 +363,11 @@ pub fn consequence(route: &Route, snapshot: &Snapshot) -> String {
         ),
         Route::SendVideo { capture, loopback } => format!(
             "Show “{}” from this computer on the virtual camera {loopback} there.",
-            capture_label(&snapshot.local, *capture)
+            capture_label(&snapshot.local, capture)
         ),
         Route::ReceiveVideo { capture, loopback } => format!(
             "Record “{}” there and show it on the virtual camera {loopback} here.",
-            capture_label(&snapshot.remote, *capture)
+            capture_label(&snapshot.remote, capture)
         ),
         Route::SendSerial { port } => format!(
             "Create a serial port there, at $XDG_RUNTIME_DIR/{}, connected to “{}” here.",
@@ -395,7 +440,7 @@ mod tests {
 
     #[test]
     fn video_wires_join_a_capture_to_a_virtual_camera() {
-        let capture = End::From(Outlet::LocalCapture(VideoNode(0)));
+        let capture = End::From(Outlet::LocalCapture("/dev/video0".parse().unwrap()));
         let there = End::To(Inlet::RemoteLoopback(VideoNode(4)));
         let here = End::To(Inlet::LocalLoopback(VideoNode(4)));
         assert!(join(&capture, &there).is_ok());
@@ -418,10 +463,11 @@ mod tests {
             ..Snapshot::default()
         };
         snapshot.remote.video = crate::video::devices::parse(
-            "video4\t0\tloopback\tno\tcamera\nvideo5\t0\tloopback\tno\tstb\n",
+            "video4\t0\tloopback\tno\t/dev/video4\tcamera\n\
+             video5\t0\tloopback\tno\t/dev/video5\tstb\n",
         );
-        let wire = |capture, loopback| Route::SendVideo {
-            capture: VideoNode(capture),
+        let wire = |capture: u32, loopback| Route::SendVideo {
+            capture: VideoNode(capture).to_string().parse().unwrap(),
             loopback: VideoNode(loopback),
         };
         let mut pipeline = Pipeline::default();
@@ -449,8 +495,25 @@ mod tests {
         };
         let mut snapshot = Snapshot::default();
         assert!(!offered(&snapshot));
-        snapshot.remote.serial = crate::serial::parse("ttyUSB0\tyes\tBoard\n");
+        snapshot.remote.serial = crate::serial::parse("ttyUSB0\tyes\t/dev/ttyUSB0\tBoard\n");
         assert!(offered(&snapshot));
+    }
+
+    #[test]
+    fn numbered_devices_are_pinned_to_their_stable_paths() {
+        let mut snapshot = snapshot();
+        snapshot.local.serial =
+            crate::serial::parse("ttyUSB0\tyes\t/dev/serial/by-id/usb-board\tBoard\n");
+        let numbered = Route::SendSerial {
+            port: "ttyUSB0".parse().unwrap(),
+        };
+        let stable = Route::SendSerial {
+            port: "/dev/serial/by-id/usb-board".parse().unwrap(),
+        };
+        assert_eq!(pinned(&numbered, &snapshot), Some(stable.clone()));
+        assert_eq!(pinned(&stable, &snapshot), None);
+        // Nothing is known about a port that is not plugged in.
+        assert_eq!(pinned(&numbered, &Snapshot::default()), None);
     }
 
     #[test]

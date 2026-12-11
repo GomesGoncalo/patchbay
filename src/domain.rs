@@ -6,6 +6,8 @@ use std::str::FromStr;
 
 use thiserror::Error;
 
+use crate::udev;
+
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ParseError {
     #[error("host is empty")]
@@ -16,6 +18,23 @@ pub enum ParseError {
     BadDeviceName(String),
     #[error("{0:?} is not a video device such as /dev/video0")]
     BadVideoNode(String),
+}
+
+/// Where to open a camera or capture card: preferably a udev link, which keeps
+/// pointing at the same device, otherwise a `/dev/videoN` node.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CapturePath(String);
+
+impl FromStr for CapturePath {
+    type Err = ParseError;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        if udev::is_stable_link(raw, "v4l") {
+            Ok(Self(raw.to_owned()))
+        } else {
+            raw.parse::<VideoNode>().map(|node| Self(node.to_string()))
+        }
+    }
 }
 
 /// An SSH destination: an alias, `host` or `user@host`.
@@ -118,7 +137,7 @@ macro_rules! display_inner {
     )*};
 }
 
-display_inner!(SshHost, SourceName, SinkName);
+display_inner!(SshHost, SourceName, SinkName, CapturePath);
 
 #[cfg(test)]
 mod tests {
@@ -167,6 +186,15 @@ mod tests {
         assert_eq!("/dev/video2".parse(), Ok(VideoNode(2)));
         assert_eq!("video10".parse(), Ok(VideoNode(10)));
         assert_eq!(VideoNode(3).to_string(), "/dev/video3");
+    }
+
+    #[test]
+    fn capture_paths_are_links_or_nodes() {
+        let link = "/dev/v4l/by-id/usb-Cam_SN1-video-index0";
+        assert_eq!(link.parse::<CapturePath>().unwrap().as_str(), link);
+        let node: CapturePath = "video2".parse().unwrap();
+        assert_eq!(node.as_str(), "/dev/video2");
+        assert!("/etc/passwd".parse::<CapturePath>().is_err());
     }
 
     #[test]

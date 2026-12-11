@@ -2,9 +2,9 @@
 
 use std::process::Command;
 
-use super::devices::{self, LIST_SCRIPT, VideoDevices};
+use super::devices::{self, VideoDevices};
 use super::pipeline::{self, Quality, VideoPipe};
-use crate::domain::VideoNode;
+use crate::domain::CapturePath;
 use crate::pipeline::Route;
 use crate::remote::bash_command;
 use crate::server::SessionId;
@@ -26,7 +26,7 @@ fn list(mut command: Command) -> VideoDevices {
 
 pub fn local_devices() -> VideoDevices {
     let mut bash = Command::new("bash");
-    bash.args(["-c", LIST_SCRIPT]);
+    bash.args(["-c", &devices::list_script()]);
     list(bash)
 }
 
@@ -36,18 +36,21 @@ fn local_ffmpeg(args: Vec<String>) -> Command {
     command
 }
 
-fn uses_mjpeg(devices: &VideoDevices, node: VideoNode) -> Result<bool, String> {
+fn uses_mjpeg(devices: &VideoDevices, path: &CapturePath) -> Result<bool, String> {
     devices
         .captures
         .iter()
-        .find(|d| d.node == node)
+        .find(|d| d.path == *path)
         .map(|d| d.mjpeg)
-        .ok_or_else(|| format!("{node} is not plugged in"))
+        .ok_or_else(|| format!("{path} is not plugged in"))
 }
 
 impl Video {
     pub fn remote_devices(&self) -> VideoDevices {
-        list(self.shell.command(&bash_command(LIST_SCRIPT, &[])))
+        list(
+            self.shell
+                .command(&bash_command(&devices::list_script(), &[])),
+        )
     }
 
     fn remote_ffmpeg(&self, args: &[String]) -> Command {
@@ -59,12 +62,13 @@ impl Video {
         if !self.remote_has_ffmpeg {
             return Err("the other computer has no ffmpeg, which video needs".into());
         }
-        let (encoder, decoder) = match *route {
+        let (encoder, decoder) = match route {
             Route::SendVideo { capture, loopback } => {
                 let mjpeg = uses_mjpeg(&local_devices(), capture)?;
+                let encode = pipeline::encode_args(capture, mjpeg, quality, self.session);
                 (
-                    local_ffmpeg(pipeline::encode_args(capture, mjpeg, quality, self.session)),
-                    self.remote_ffmpeg(&pipeline::decode_args(loopback, self.session)),
+                    local_ffmpeg(encode),
+                    self.remote_ffmpeg(&pipeline::decode_args(*loopback, self.session)),
                 )
             }
             Route::ReceiveVideo { capture, loopback } => {
@@ -72,7 +76,7 @@ impl Video {
                 let encode = pipeline::encode_args(capture, mjpeg, quality, self.session);
                 (
                     self.remote_ffmpeg(&encode),
-                    local_ffmpeg(pipeline::decode_args(loopback, self.session)),
+                    local_ffmpeg(pipeline::decode_args(*loopback, self.session)),
                 )
             }
             _ => return Err("not a video route".into()),

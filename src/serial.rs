@@ -14,8 +14,10 @@ use crate::relay::Status;
 use crate::remote::{bash_command, quote};
 use crate::server::SessionId;
 use crate::ssh::RemoteShell;
+use crate::udev;
 
-/// A serial device such as `/dev/ttyUSB0`.
+/// Where to open a serial device: preferably a udev link, which keeps pointing
+/// at the same one, otherwise a node such as `/dev/ttyUSB0`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SerialPort(String);
 
@@ -27,11 +29,14 @@ impl FromStr for SerialPort {
     type Err = BadSerialPort;
 
     fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        if udev::is_stable_link(raw, "serial") {
+            return Ok(Self(raw.to_owned()));
+        }
         let name = raw.strip_prefix("/dev/").unwrap_or(raw);
         let kind = name.trim_end_matches(|c: char| c.is_ascii_digit());
         let numbered = kind.len() < name.len();
         if numbered && ["ttyUSB", "ttyACM", "ttyAMA", "ttyS"].contains(&kind) {
-            Ok(Self(name.to_owned()))
+            Ok(Self(format!("/dev/{name}")))
         } else {
             Err(BadSerialPort(raw.to_owned()))
         }
@@ -41,13 +46,14 @@ impl FromStr for SerialPort {
 impl SerialPort {
     /// The name of the virtual port that mirrors this one on the other side.
     pub fn virtual_name(&self) -> String {
-        format!("lanaudio-{}", self.0)
+        let name = self.0.rsplit('/').next().unwrap_or(&self.0);
+        format!("lanaudio-{name}")
     }
 }
 
 impl fmt::Display for SerialPort {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "/dev/{}", self.0)
+        f.write_str(&self.0)
     }
 }
 
@@ -89,52 +95,58 @@ impl Default for Baud {
     }
 }
 
-/// Prints `name, access, description` per USB or on-board serial port.
-pub const LIST_SCRIPT: &str = r#"
+/// Prints `name, access, path, description` per USB or on-board serial port.
+/// Needs [`udev::FUNCTIONS`].
+const LIST_BODY: &str = r#"
 for dev in /dev/ttyUSB* /dev/ttyACM* /dev/ttyAMA*; do
   [ -c "$dev" ] || continue
   name=${dev##*/}
   access=no
   [ -r "$dev" ] && [ -w "$dev" ] && access=yes
+  usb=$(usb_device "$(readlink -f "/sys/class/tty/$name/device")")
   label=
-  dir=$(readlink -f "/sys/class/tty/$name/device")
-  # The USB product name is a few levels above the tty.
-  while [ -n "$dir" ] && [ "$dir" != /sys ] && [ "$dir" != / ]; do
-    if [ -r "$dir/product" ]; then label=$(cat "$dir/product"); break; fi
-    dir=${dir%/*}
-  done
-  printf '%s\t%s\t%s\n' "$name" "$access" "$label"
+  [ -n "$usb" ] && [ -r "$usb/product" ] && label=$(cat "$usb/product")
+  printf '%s\t%s\t%s\t%s\n' "$name" "$access" "$(stable_path "$dev" serial "$usb")" "$label"
 done
 "#;
 
+fn list_script() -> String {
+    format!("{}{LIST_BODY}", udev::FUNCTIONS)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SerialDevice {
+    /// Stays the same when devices are renumbered.
     pub port: SerialPort,
+    /// Its name right now.
+    pub node: SerialPort,
     pub label: String,
     /// Whether the user may open it.
     pub accessible: bool,
 }
 
-/// Parses the output of [`LIST_SCRIPT`], skipping lines that make no sense.
+/// Parses the output of the listing script, skipping lines that make no sense.
 pub fn parse(output: &str) -> Vec<SerialDevice> {
     let mut devices: Vec<SerialDevice> = output
         .lines()
         .filter_map(|line| {
-            let mut fields = line.splitn(3, '\t');
-            let port: SerialPort = fields.next()?.parse().ok()?;
+            let mut fields = line.splitn(4, '\t');
+            let node: SerialPort = fields.next()?.parse().ok()?;
             let accessible = fields.next()? == "yes";
+            let port = fields.next()?.parse().ok()?;
             let label = match fields.next()?.trim() {
-                "" => port.to_string(),
-                product => format!("{product} ({port})"),
+                "" => node.to_string(),
+                product => format!("{product} ({node})"),
             };
             Some(SerialDevice {
                 port,
+                node,
                 label,
                 accessible,
             })
         })
         .collect();
-    devices.sort_by(|a, b| a.port.cmp(&b.port));
+    devices.sort_by(|a, b| a.node.cmp(&b.node));
     devices
 }
 
@@ -274,7 +286,7 @@ fn list(mut command: Command) -> Vec<SerialDevice> {
 }
 
 pub fn local_devices() -> Vec<SerialDevice> {
-    list(local("bash", &["-c", LIST_SCRIPT]))
+    list(local("bash", &["-c", &list_script()]))
 }
 
 /// Brings serial wires to life.
@@ -286,7 +298,7 @@ pub struct Serial {
 
 impl Serial {
     pub fn remote_devices(&self) -> Vec<SerialDevice> {
-        list(self.shell.command(&bash_command(LIST_SCRIPT, &[])))
+        list(self.shell.command(&bash_command(&list_script(), &[])))
     }
 
     /// Fails for other kinds of route, which this does not handle.
@@ -323,6 +335,13 @@ mod tests {
     }
 
     #[test]
+    fn a_node_is_written_in_full() {
+        let port: SerialPort = "ttyUSB0".parse().unwrap();
+        assert_eq!(port.to_string(), "/dev/ttyUSB0");
+        assert_eq!(port.virtual_name(), "lanaudio-ttyUSB0");
+    }
+
+    #[test]
     fn rejects_other_paths() {
         for raw in ["/dev/sda", "/dev/tty", "ttyUSB", "ttyUSB0;id", "../ttyUSB0"] {
             assert!(raw.parse::<SerialPort>().is_err(), "{raw}");
@@ -337,11 +356,14 @@ mod tests {
 
     #[test]
     fn device_list_notes_missing_permission() {
-        let devices = parse("ttyUSB0\tno\tFT232R\nttyACM0\tyes\t\njunk\n");
+        let devices = parse(
+            "ttyUSB0\tno\t/dev/serial/by-id/usb-ft-port0\tFT232R\nttyACM0\tyes\t/dev/ttyACM0\t\njunk\n",
+        );
         assert_eq!(devices.len(), 2);
         assert_eq!(devices[0].label, "/dev/ttyACM0");
         assert!(devices[0].accessible);
         assert_eq!(devices[1].label, "FT232R (/dev/ttyUSB0)");
         assert!(!devices[1].accessible);
+        assert_eq!(devices[1].port.virtual_name(), "lanaudio-usb-ft-port0");
     }
 }

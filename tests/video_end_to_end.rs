@@ -15,7 +15,8 @@ use lanaudio::video::pipeline::{PROGRESS_ARGS, Quality, VideoPipe, decode_args, 
 
 /// The real encoder's settings applied to `seconds` of a test pattern.
 fn encoder(seconds: u32, pace: &[&str]) -> Command {
-    let args = encode_args(VideoNode(0), false, Quality::Low, SessionId(1));
+    let camera = "/dev/video0".parse().unwrap();
+    let args = encode_args(&camera, false, Quality::Low, SessionId(1));
     let output_options = args.iter().position(|a| a == "-an").unwrap();
     let mut command = Command::new("ffmpeg");
     command.args(["-hide_banner", "-loglevel", "error"]);

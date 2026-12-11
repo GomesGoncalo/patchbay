@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::domain::VideoNode;
+use crate::domain::{CapturePath, VideoNode};
 use crate::process::Process;
 use crate::relay::Status;
 use crate::remote::quote;
@@ -136,7 +136,7 @@ fn strings(words: &[&str]) -> Vec<String> {
 
 /// `ffmpeg` arguments that encode a capture device to standard output.
 pub fn encode_args(
-    node: VideoNode,
+    capture: &CapturePath,
     mjpeg: bool,
     quality: Quality,
     session: SessionId,
@@ -154,7 +154,7 @@ pub fn encode_args(
         "-video_size".into(),
         format!("{}x{}", f.width, f.height),
         "-i".into(),
-        node.to_string(),
+        capture.to_string(),
     ]);
     args.extend(strings(&[
         "-an",
@@ -277,9 +277,13 @@ mod tests {
 
     const SESSION: SessionId = SessionId(7);
 
+    fn capture(number: u32) -> CapturePath {
+        VideoNode(number).to_string().parse().unwrap()
+    }
+
     #[test]
     fn encoder_reads_the_device_and_writes_to_stdout() {
-        let args = encode_args(VideoNode(2), true, Quality::Medium, SESSION).join(" ");
+        let args = encode_args(&capture(2), true, Quality::Medium, SESSION).join(" ");
         assert!(args.contains("-input_format mjpeg -framerate 30 -video_size 1280x720"));
         assert!(args.contains("-i /dev/video2"));
         assert!(args.ends_with("-metadata comment=lanaudio_00000007_ -f mpegts -"));
@@ -287,7 +291,7 @@ mod tests {
 
     #[test]
     fn mjpeg_is_only_requested_when_supported() {
-        let args = encode_args(VideoNode(0), false, Quality::Low, SESSION);
+        let args = encode_args(&capture(0), false, Quality::Low, SESSION);
         assert!(!args.contains(&"-input_format".to_owned()));
     }
 

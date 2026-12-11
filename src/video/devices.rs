@@ -1,25 +1,39 @@
 //! Finding video devices, with a script that works the same on both computers.
 
-use crate::domain::VideoNode;
+use crate::domain::{CapturePath, VideoNode};
+use crate::udev;
 
-/// Prints `node, index, kind, mjpeg, name` per device, tab separated.
-pub const LIST_SCRIPT: &str = r#"
+/// Prints `node, index, kind, mjpeg, path, name` per device, tab separated.
+/// Needs [`udev::FUNCTIONS`].
+const LIST_BODY: &str = r#"
 for dir in /sys/class/video4linux/video*; do
   [ -e "$dir" ] || continue
   node=${dir##*/}
+  index=$(cat "$dir/index")
   kind=capture
   case $(readlink -f "$dir") in */devices/virtual/*) kind=loopback ;; esac
   mjpeg=no
-  if [ "$kind" = capture ] && command -v v4l2-ctl >/dev/null; then
-    v4l2-ctl -d "/dev/$node" --list-formats 2>/dev/null | grep -q MJPG && mjpeg=yes
+  path=/dev/$node
+  if [ "$kind" = capture ]; then
+    if command -v v4l2-ctl >/dev/null; then
+      v4l2-ctl -d "/dev/$node" --list-formats 2>/dev/null | grep -q MJPG && mjpeg=yes
+    fi
+    path=$(stable_path "/dev/$node" v4l "$(usb_device "$(readlink -f "$dir/device")")")
   fi
-  printf '%s\t%s\t%s\t%s\t%s\n' "$node" "$(cat "$dir/index")" "$kind" "$mjpeg" "$(cat "$dir/name")"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$node" "$index" "$kind" "$mjpeg" "$path" "$(cat "$dir/name")"
 done
 "#;
+
+pub fn list_script() -> String {
+    format!("{}{LIST_BODY}", udev::FUNCTIONS)
+}
 
 /// A camera or capture card that video can be read from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CaptureDevice {
+    /// Stays the same when devices are renumbered.
+    pub path: CapturePath,
+    /// Its number right now.
     pub node: VideoNode,
     pub label: String,
     /// Compressed capture, which usually allows higher frame rates over USB.
@@ -39,19 +53,22 @@ pub struct VideoDevices {
     pub loopbacks: Vec<LoopbackDevice>,
 }
 
-/// Parses the output of [`LIST_SCRIPT`], skipping lines that make no sense.
+/// Parses the output of [`list_script`], skipping lines that make no sense.
 pub fn parse(output: &str) -> VideoDevices {
     let mut devices = VideoDevices::default();
     for line in output.lines() {
-        let fields: Vec<&str> = line.splitn(5, '\t').collect();
-        let [node, index, kind, mjpeg, name] = fields[..] else {
+        let fields: Vec<&str> = line.splitn(6, '\t').collect();
+        let [node, index, kind, mjpeg, path, name] = fields[..] else {
             continue;
         };
-        let Ok(node) = node.parse() else { continue };
+        let (Ok(node), Ok(path)) = (node.parse(), path.parse()) else {
+            continue;
+        };
         let label = name.trim().to_owned();
         match kind {
             // Higher indexes of one camera only carry metadata.
             "capture" if index == "0" => devices.captures.push(CaptureDevice {
+                path,
                 node,
                 label,
                 mjpeg: mjpeg == "yes",
@@ -69,10 +86,10 @@ pub fn parse(output: &str) -> VideoDevices {
 mod tests {
     use super::*;
 
-    const OUTPUT: &str = "video2\t0\tcapture\tyes\tHDMI capture\n\
-                          video0\t0\tcapture\tno\tUSB camera\n\
-                          video1\t1\tcapture\tno\tUSB camera\n\
-                          video10\t0\tloopback\tno\tlanaudio\n\
+    const OUTPUT: &str = "video2\t0\tcapture\tyes\t/dev/v4l/by-id/usb-hdmi\tHDMI capture\n\
+                          video0\t0\tcapture\tno\t/dev/video0\tUSB camera\n\
+                          video1\t1\tcapture\tno\t/dev/video1\tUSB camera\n\
+                          video10\t0\tloopback\tno\t/dev/video10\tlanaudio\n\
                           nonsense\n";
 
     #[test]
@@ -94,6 +111,7 @@ mod tests {
         let devices = parse(OUTPUT);
         assert!(!devices.captures[0].mjpeg);
         assert!(devices.captures[1].mjpeg);
+        assert_eq!(devices.captures[1].path.as_str(), "/dev/v4l/by-id/usb-hdmi");
     }
 
     #[test]
@@ -104,7 +122,7 @@ mod tests {
     #[test]
     fn the_script_runs_on_this_machine() {
         let output = std::process::Command::new("bash")
-            .args(["-c", LIST_SCRIPT])
+            .args(["-c", &list_script()])
             .output()
             .unwrap();
         assert!(output.status.success() || output.stdout.is_empty());

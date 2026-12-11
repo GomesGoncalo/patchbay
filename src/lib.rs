@@ -17,5 +17,6 @@ pub mod remote;
 pub mod serial;
 pub mod server;
 pub mod ssh;
+pub mod udev;
 pub mod ui;
 pub mod video;

@@ -248,11 +248,11 @@ mod tests {
                 play_on: "hp".parse().unwrap(),
             },
             Route::SendVideo {
-                capture: VideoNode(0),
+                capture: "/dev/v4l/by-id/usb-cam-video-index0".parse().unwrap(),
                 loopback: VideoNode(4),
             },
             Route::ReceiveVideo {
-                capture: VideoNode(1),
+                capture: "/dev/video1".parse().unwrap(),
                 loopback: VideoNode(5),
             },
             Route::SendSerial {

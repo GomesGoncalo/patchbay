@@ -372,6 +372,7 @@ impl App {
                     app.toast(e);
                 }
                 app.state.borrow_mut().snapshot = snapshot;
+                app.pin_devices();
                 app.refresh();
             }
             // Card positions are only known after layout, so keep redrawing.
@@ -396,6 +397,34 @@ impl App {
             }
             glib::Propagation::Proceed
         });
+    }
+
+    /// Rewrites wires that name devices by number, now that their stable names
+    /// are known.
+    fn pin_devices(&self) {
+        let changed = {
+            let mut state = self.state.borrow_mut();
+            let renames: Vec<(Route, Route)> = state
+                .config
+                .pipeline
+                .routes()
+                .iter()
+                .filter_map(|old| Some((old.clone(), model::pinned(old, &state.snapshot)?)))
+                .collect();
+            let mut changed = false;
+            for (old, new) in renames {
+                if state.config.pipeline.replace(&old, new.clone()) {
+                    if state.selected.as_ref() == Some(&old) {
+                        state.selected = Some(new);
+                    }
+                    changed = true;
+                }
+            }
+            changed
+        };
+        if changed {
+            self.pipeline_changed();
+        }
     }
 
     fn toast(&self, message: &str) {

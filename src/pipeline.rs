@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use thiserror::Error;
 
-use crate::domain::{SinkName, SourceName, VideoNode};
+use crate::domain::{CapturePath, SinkName, SourceName, VideoNode};
 use crate::serial::{Baud, SerialPort};
 use crate::video::pipeline::Quality;
 
@@ -50,8 +50,8 @@ pub enum Outlet {
     RemoteNewSpeaker,
     /// Whatever the other computer is playing on an existing output.
     RemoteOutput(SinkName),
-    LocalCapture(VideoNode),
-    RemoteCapture(VideoNode),
+    LocalCapture(CapturePath),
+    RemoteCapture(CapturePath),
     LocalSerial(SerialPort),
     RemoteSerial(SerialPort),
 }
@@ -101,11 +101,11 @@ pub enum Route {
         play_on: SinkName,
     },
     SendVideo {
-        capture: VideoNode,
+        capture: CapturePath,
         loopback: VideoNode,
     },
     ReceiveVideo {
-        capture: VideoNode,
+        capture: CapturePath,
         loopback: VideoNode,
     },
     SendSerial {
@@ -141,13 +141,13 @@ impl Route {
             }),
             (Outlet::LocalCapture(capture), Inlet::RemoteLoopback(loopback)) => {
                 Ok(Self::SendVideo {
-                    capture: *capture,
+                    capture: capture.clone(),
                     loopback: *loopback,
                 })
             }
             (Outlet::RemoteCapture(capture), Inlet::LocalLoopback(loopback)) => {
                 Ok(Self::ReceiveVideo {
-                    capture: *capture,
+                    capture: capture.clone(),
                     loopback: *loopback,
                 })
             }
@@ -168,8 +168,8 @@ impl Route {
             }
             Self::ReceiveNewSpeaker { .. } => Outlet::RemoteNewSpeaker,
             Self::MirrorOutput { remote, .. } => Outlet::RemoteOutput(remote.clone()),
-            Self::SendVideo { capture, .. } => Outlet::LocalCapture(*capture),
-            Self::ReceiveVideo { capture, .. } => Outlet::RemoteCapture(*capture),
+            Self::SendVideo { capture, .. } => Outlet::LocalCapture(capture.clone()),
+            Self::ReceiveVideo { capture, .. } => Outlet::RemoteCapture(capture.clone()),
             Self::SendSerial { port } => Outlet::LocalSerial(port.clone()),
             Self::ReceiveSerial { port } => Outlet::RemoteSerial(port.clone()),
         }
@@ -237,6 +237,22 @@ impl Pipeline {
         Ok(())
     }
 
+    /// Swaps one wire for another in place, keeping its settings. Does nothing
+    /// if `old` is not there or `new` already is.
+    pub fn replace(&mut self, old: &Route, new: Route) -> bool {
+        if self.routes.contains(&new) {
+            return false;
+        }
+        let Some(slot) = self.routes.iter_mut().find(|r| *r == old) else {
+            return false;
+        };
+        *slot = new.clone();
+        if let Some(settings) = self.settings.remove(old) {
+            self.settings.insert(new, settings);
+        }
+        true
+    }
+
     pub fn remove(&mut self, route: &Route) {
         self.routes.retain(|r| r != route);
         self.settings.remove(route);
@@ -279,13 +295,17 @@ mod tests {
         name.parse().unwrap()
     }
 
+    fn capture(number: u32) -> CapturePath {
+        VideoNode(number).to_string().parse().unwrap()
+    }
+
     fn outlets() -> Vec<Outlet> {
         vec![
             Outlet::LocalInput(source("mic")),
             Outlet::RemoteNewSpeaker,
             Outlet::RemoteOutput(sink("remote-speakers")),
-            Outlet::LocalCapture(VideoNode(0)),
-            Outlet::RemoteCapture(VideoNode(1)),
+            Outlet::LocalCapture(capture(0)),
+            Outlet::RemoteCapture(capture(1)),
             Outlet::LocalSerial("ttyUSB0".parse().unwrap()),
             Outlet::RemoteSerial("ttyUSB1".parse().unwrap()),
         ]
@@ -372,6 +392,25 @@ mod tests {
     }
 
     #[test]
+    fn replacing_a_wire_keeps_its_place_and_settings() {
+        let send = |name| Route::SendInput {
+            input: source(name),
+        };
+        let delayed = Settings {
+            delay: Delay::from_ms(100).unwrap(),
+            ..Settings::default()
+        };
+        let mut pipeline = Pipeline::default();
+        pipeline.add(send("a")).unwrap();
+        pipeline.add(send("b")).unwrap();
+        pipeline.set_settings(&send("a"), delayed);
+        assert!(!pipeline.replace(&send("a"), send("b")));
+        assert!(pipeline.replace(&send("a"), send("c")));
+        assert_eq!(pipeline.routes(), [send("c"), send("b")]);
+        assert_eq!(pipeline.settings(&send("c")), delayed);
+    }
+
+    #[test]
     fn delay_is_bounded() {
         assert!(Delay::from_ms(Delay::MAX_MS).is_ok());
         assert_eq!(Delay::from_ms(Delay::MAX_MS + 1), Err(DelayTooLong));
@@ -386,8 +425,8 @@ mod tests {
             };
             assert_eq!(pipeline.add(route), Ok(()));
         }
-        let video = |capture| Route::SendVideo {
-            capture: VideoNode(capture),
+        let video = |number| Route::SendVideo {
+            capture: capture(number),
             loopback: VideoNode(9),
         };
         assert_eq!(pipeline.add(video(0)), Ok(()));

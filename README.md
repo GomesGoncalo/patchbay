@@ -30,6 +30,10 @@ install -Dm644 lanaudio.desktop ~/.local/share/applications/lanaudio.desktop
 3. Confirm what will be created on the other computer.
 4. Click a wire to see its status, change its settings, or remove it.
 
+Cameras and serial ports are remembered by identity (`/dev/v4l/by-id`,
+`/dev/serial/by-id`), so a wire stays with its device even if `/dev/video0` and
+`/dev/video2` swap.
+
 Your setup is saved automatically. **Save…** and **Load…** keep more than one.
 
 | Wire | What happens |
@@ -77,9 +81,10 @@ sudo v4l2loopback-ctl add -x 1 -n "lanaudio stb"
 
 ### Serial ports
 
-The mirrored port appears at `$XDG_RUNTIME_DIR/lanaudio-<name>`, for example
-`/run/user/1000/lanaudio-ttyUSB0`. Opening the real port usually requires being
-in the `dialout` or `uucp` group.
+The mirrored port appears at `$XDG_RUNTIME_DIR/lanaudio-<name>`, where `<name>`
+is the device's entry in `/dev/serial/by-id`, so it does not change when ports
+are renumbered. Click the wire to see the exact path. Opening the real port
+usually requires being in the `dialout` or `uucp` group.
 
 The baud rate is the one set on the wire; changes made by a program using the
 virtual port are not passed on. Neither are the control lines (DTR, RTS), so
