@@ -115,8 +115,11 @@ Wire **Clipboard** on one side to **Clipboard** on the other, and text copied on
 either computer can be pasted on the other. Nothing already on the clipboards is
 sent, only what you copy from then on. Text that a password manager marks as
 sensitive is left out, but not every program marks it, so remove the wire if you
-don't want something to reach the other computer. Both computers need
-`wl-clipboard`, and it works on sway and other wlroots desktops, not GNOME.
+don't want something to reach the other computer. Each computer needs
+`wl-clipboard` on Wayland, which works on sway and other wlroots desktops but not
+GNOME, or `xclip` on X11. The two sides can differ. X11 has no way to mark text as
+sensitive, so there everything copied is sent, and it is noticed within half a
+second.
 
 ## Screenshots, clips and serial logs
 
@@ -145,6 +148,8 @@ The computer being shared needs `ffmpeg` and:
 - on sway and other wlroots desktops, `wf-recorder`;
 - on GNOME, GStreamer with the PipeWire plugin and Python's GObject bindings.
   GNOME shows its screen sharing indicator while it is being recorded.
+- on any desktop running on X11, such as KDE or i3, `xrandr`. Wayland sessions
+  that have neither of the above, such as KDE on Wayland, cannot be shared.
 
 A computer showing a window needs `ffplay`.
 

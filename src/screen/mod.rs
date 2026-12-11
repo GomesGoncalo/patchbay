@@ -2,7 +2,8 @@
 //!
 //! Both are shell scripts that work the same here and over SSH. They use what
 //! the desktop there already has: `wf-recorder` on sway and other wlroots
-//! compositors, Mutter's screen cast interface with GStreamer on GNOME.
+//! compositors, Mutter's screen cast interface with GStreamer on GNOME, and
+//! `ffmpeg` itself on X11, which covers KDE and others when they run on X11.
 
 use crate::domain::ScreenName;
 use crate::server::SessionId;
@@ -25,13 +26,27 @@ if [ -z "${WAYLAND_DISPLAY:-}" ]; then
   fi
   export WAYLAND_DISPLAY
 fi
+if [ -z "${DISPLAY:-}" ]; then
+  DISPLAY=$(systemctl --user show-environment 2>/dev/null | sed -n 's/^DISPLAY=//p')
+  if [ -z "$DISPLAY" ]; then
+    for socket in $(ls -tr /tmp/.X11-unix 2>/dev/null); do
+      [ -S "/tmp/.X11-unix/$socket" ] && DISPLAY=":${socket#X}"
+    done
+  fi
+  export DISPLAY
+fi
+if [ -z "${XAUTHORITY:-}" ] && [ -r "$HOME/.Xauthority" ]; then
+  export XAUTHORITY="$HOME/.Xauthority"
+fi
 python=/usr/bin/python3
 [ -x "$python" ] || python=python3
 "#;
 
 /// Appends a line per screen, in the format of the video device list:
 /// `name, desktop, "screen", "", "", "", description`. A `needs-recorder`
-/// line says why a sway screen cannot be offered.
+/// line says why a sway screen cannot be offered. X11 is only used when there
+/// is no Wayland session, since a Wayland desktop's X11 screen shows nothing
+/// but the programs running through XWayland.
 ///
 /// This runs every few seconds, so it must not look like a recording: it asks
 /// sway for the screens, and never spells out the recorder's name, which
@@ -59,6 +74,12 @@ if [ -z "$screens" ] && [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; then
     screens=$(printf -- '-\t-\tneeds-recorder\t\t\t\t-')
   fi
 fi
+if [ -z "$screens" ] && [ -n "${DISPLAY:-}" ] && [ ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] &&
+    command -v xrandr >/dev/null && command -v ffmpeg >/dev/null; then
+  # ` 0: +*DP-1 1920/527x1080/296+0+0  DP-1`
+  screens=$(timeout 3 xrandr --listmonitors 2>/dev/null |
+    sed -n 's/^ *[0-9]*: [+*]*\([^ ]*\) .*/\1\tx11\tscreen\t\t\t\t\1/p')
+fi
 [ -z "$screens" ] || printf '%s\n' "$screens"
 "#;
 
@@ -77,6 +98,19 @@ record() {
   else
     filter="scale=$width:$height:force_original_aspect_ratio=decrease:force_divisible_by=2"
   fi
+  if [ "$desktop" = x11 ]; then
+    # `<number>/<mm>x<number>/<mm>+<x>+<y>`: the size and place of the monitor.
+    geometry=$(xrandr --listmonitors | sed -n \
+      "s/^ *[0-9]*: [+*]*$screen \([0-9]*\)\/[0-9]*x\([0-9]*\)\/[0-9]*+\([0-9]*\)+\([0-9]*\) .*/\1x\2 \3,\4/p")
+    [ -n "$geometry" ] || { echo "screen $screen not found" >&2; exit 1; }
+    # The odd program name lets the cleanup watchdog find it.
+    exec -a "ffmpeg comment=$tag" ffmpeg -hide_banner -loglevel error -nostdin \
+      -f x11grab -framerate 30 -video_size "${geometry% *}" -i "$DISPLAY+${geometry#* }" \
+      -vf "$filter" -c:v libx264 -pix_fmt yuv420p \
+      -preset ultrafast -tune zerolatency -g 30 \
+      -crf 23 -maxrate "${kbit}k" -bufsize "$((kbit / 4))k" \
+      -f mpegts -
+  fi
   # The odd program name lets the cleanup watchdog find it.
   exec -a "wf-recorder comment=$tag" wf-recorder -y -D -r 30 -o "$screen" \
     -c libx264 -x yuv420p \
@@ -94,7 +128,11 @@ exec ffmpeg -hide_banner -loglevel error -probesize 4096 -analyzeduration 0 \
 /// Shows video from standard input in a window. Arguments: title, session tag,
 /// video filter.
 const WINDOW: &str = r#"
-export SDL_VIDEODRIVER=wayland
+if [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; then
+  export SDL_VIDEODRIVER=wayland
+else
+  export SDL_VIDEODRIVER=x11
+fi
 exec -a "ffplay comment=$2" ffplay -hide_banner -loglevel error -autoexit \
   -window_title "$1" -vf "$3" -fflags nobuffer -flags low_delay -framedrop \
   -probesize 4096 -analyzeduration 0 -f mpegts -i -
@@ -105,6 +143,7 @@ exec -a "ffplay comment=$2" ffplay -hide_banner -loglevel error -autoexit \
 pub enum Desktop {
     Wlroots,
     Gnome,
+    X11,
 }
 
 impl Desktop {
@@ -112,6 +151,7 @@ impl Desktop {
         match name {
             "wlroots" => Some(Self::Wlroots),
             "gnome" => Some(Self::Gnome),
+            "x11" => Some(Self::X11),
             _ => None,
         }
     }
@@ -120,6 +160,7 @@ impl Desktop {
         match self {
             Self::Wlroots => "wlroots",
             Self::Gnome => "gnome",
+            Self::X11 => "x11",
         }
     }
 }
@@ -200,6 +241,7 @@ mod tests {
             Quality::Low,
             SessionId(1),
         ));
+        syntax_is_valid(&capture(Desktop::X11, &screen, Quality::Low, SessionId(1)));
         syntax_is_valid(&window("title", false, SessionId(1)));
     }
 
@@ -270,6 +312,59 @@ mod tests {
         assert!(!recorder_ran);
     }
 
+    /// Runs the screen list on a pretend X11 desktop, with or without a
+    /// Wayland session alongside.
+    fn list_with_fake_xrandr(wayland: bool) -> String {
+        let dir = std::env::temp_dir().join(format!(
+            "patchbay-x11-screens-{}-{wayland}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let _socket = wayland.then(|| UnixListener::bind(dir.join("wayland-9")).unwrap());
+        let program = |name: &str, body: &str| {
+            let path = dir.join(name);
+            fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        program("pgrep", "exit 1");
+        program("ffmpeg", "exit 0");
+        program(
+            "xrandr",
+            "cat <<'END'\nMonitors: 2\n 0: +*DP-1 1920/527x1080/296+0+0  DP-1\n \
+             1: +HDMI-1 1280/340x1024/270+1920+0  HDMI-1\nEND",
+        );
+        let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
+        let script = list();
+        let mut command = Command::new("bash");
+        command
+            .args(["-c", &script.body, "list"])
+            .args(&script.args)
+            .env("PATH", path)
+            .env("XDG_RUNTIME_DIR", &dir)
+            .env("DISPLAY", ":7")
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("SWAYSOCK");
+        if wayland {
+            command.env("WAYLAND_DISPLAY", "wayland-9");
+        }
+        let output = command.output().unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    #[test]
+    fn x11_screens_are_listed_when_there_is_no_wayland_session() {
+        assert_eq!(
+            list_with_fake_xrandr(false),
+            "DP-1\tx11\tscreen\t\t\t\tDP-1\nHDMI-1\tx11\tscreen\t\t\t\tHDMI-1\n"
+        );
+    }
+
+    #[test]
+    fn xwaylands_screens_are_not_offered() {
+        assert_eq!(list_with_fake_xrandr(true), "");
+    }
+
     #[test]
     fn listing_does_not_look_like_recording() {
         let script = list();
@@ -279,7 +374,7 @@ mod tests {
 
     #[test]
     fn desktops_survive_the_trip_through_the_list() {
-        for desktop in [Desktop::Wlroots, Desktop::Gnome] {
+        for desktop in [Desktop::Wlroots, Desktop::Gnome, Desktop::X11] {
             assert_eq!(Desktop::from_name(desktop.name()), Some(desktop));
         }
     }

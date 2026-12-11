@@ -1,6 +1,6 @@
 //! One clipboard shared between the two computers. On each, a script watches
-//! the clipboard with `wl-paste` and sets it with `wl-copy`; this passes what
-//! one sees to the other.
+//! the clipboard and sets it, with `wl-paste` and `wl-copy` on Wayland or
+//! `xclip` on X11; this passes what one sees to the other.
 
 use std::io::{self, BufRead, BufReader, PipeWriter, Write};
 use std::process::{Command, Stdio};
@@ -23,22 +23,56 @@ text=$(head -c 1000001 | base64 -w0)
 [ -n "$text" ] && [ ${#text} -le 1333336 ] && printf 'copy %s\n' "$text"
 "#;
 
+/// Run on X11, which cannot announce changes: looks at the clipboard twice a
+/// second. Prints `now <text>` once, then `copy <text>` for every change. It
+/// leaves out anything over a megabyte, like [`REPORT`]. X11 has no way to mark
+/// text as sensitive, so passwords are not left out.
+const X11_WATCH: &str = r#"
+read_clipboard() {
+  xclip -selection clipboard -o -t UTF8_STRING 2>/dev/null ||
+    xclip -selection clipboard -o -t STRING 2>/dev/null
+}
+last=$(read_clipboard | head -c 1000001 | base64 -w0)
+printf 'now %s\n' "$last"
+while sleep 0.5; do
+  text=$(read_clipboard | head -c 1000001 | base64 -w0)
+  [ "$text" = "$last" ] && continue
+  last=$text
+  [ -n "$text" ] && [ ${#text} -le 1333336 ] && printf 'copy %s\n' "$text"
+done
+"#;
+
 /// Prints `now <text>` once, then `copy <text>` for every change, and puts each
 /// line read on the clipboard. Text is base64. Ends when its input closes.
-/// Arguments: session tag, [`REPORT`].
+/// Uses `wl-clipboard` on Wayland, otherwise `xclip` on X11.
+/// Arguments: session tag, [`REPORT`], [`X11_WATCH`].
 const SHARE: &str = r#"
-if ! command -v wl-paste >/dev/null || ! command -v wl-copy >/dev/null; then
-  echo "wl-clipboard is not installed" >&2
+if command -v wl-paste >/dev/null && command -v wl-copy >/dev/null &&
+    [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; then
+  backend=wayland
+elif [ -n "${DISPLAY:-}" ] && command -v xclip >/dev/null; then
+  backend=x11
+else
+  echo "wl-clipboard (or xclip, on X11) is not installed" >&2
   exit 1
 fi
-printf 'now %s\n' "$(wl-paste --no-newline --type text 2>/dev/null | base64 -w0)"
 # The extra argument lets the cleanup watchdog find the watcher.
-wl-paste --type text --watch bash -c "$2" "comment=$1" </dev/null &
+if [ "$backend" = wayland ]; then
+  printf 'now %s\n' "$(wl-paste --no-newline --type text 2>/dev/null | base64 -w0)"
+  wl-paste --type text --watch bash -c "$2" "comment=$1" </dev/null &
+else
+  bash -c "$3" "comment=$1" </dev/null &
+fi
 watcher=$!
 {
   while IFS= read -r line; do
-    # wl-copy stays behind to serve the text, so it must not hold our pipes.
-    printf %s "$line" | base64 -d | wl-copy --type text/plain >/dev/null 2>&1
+    # The program that sets the clipboard stays behind to serve the text, so it
+    # must not hold our pipes.
+    if [ "$backend" = wayland ]; then
+      printf %s "$line" | base64 -d | wl-copy --type text/plain >/dev/null 2>&1
+    else
+      printf %s "$line" | base64 -d | xclip -selection clipboard -i -t UTF8_STRING >/dev/null 2>&1
+    fi
   done
 } <&0 &
 setter=$!
@@ -48,7 +82,10 @@ wait -n $watcher $setter
 "#;
 
 pub fn script(session: SessionId) -> Script {
-    screen::in_session(SHARE, vec![session.tag(), REPORT.to_owned()])
+    screen::in_session(
+        SHARE,
+        vec![session.tag(), REPORT.to_owned(), X11_WATCH.to_owned()],
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -244,7 +281,7 @@ mod tests {
 
     #[test]
     fn the_scripts_are_valid_bash() {
-        for body in [script(SessionId(1)).body.as_str(), REPORT] {
+        for body in [script(SessionId(1)).body.as_str(), REPORT, X11_WATCH] {
             let status = Command::new("bash")
                 .args(["-n", "-c", body])
                 .status()
