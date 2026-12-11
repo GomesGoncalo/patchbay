@@ -16,6 +16,7 @@ pub mod process;
 pub mod pulse;
 pub mod relay;
 pub mod remote;
+pub mod screen;
 pub mod serial;
 pub mod server;
 pub mod ssh;

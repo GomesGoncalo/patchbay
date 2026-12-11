@@ -18,6 +18,8 @@ pub enum ParseError {
     BadDeviceName(String),
     #[error("{0:?} is not a video device such as /dev/video0")]
     BadVideoNode(String),
+    #[error("{0:?} is not a screen name such as DP-1")]
+    BadScreenName(String),
 }
 
 /// Where to open a camera or capture card: preferably a udev link, which keeps
@@ -33,6 +35,91 @@ impl FromStr for CapturePath {
             Ok(Self(raw.to_owned()))
         } else {
             raw.parse::<VideoNode>().map(|node| Self(node.to_string()))
+        }
+    }
+}
+
+/// A monitor, by the name of its connector, such as `HDMI-A-1`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ScreenName(String);
+
+impl ScreenName {
+    /// Whether two names mean the same connector. GNOME calls `HDMI-1` what
+    /// sway calls `HDMI-A-1`.
+    pub fn same_connector(&self, other: &Self) -> bool {
+        self.0.replace("-A-", "-") == other.0.replace("-A-", "-")
+    }
+}
+
+impl FromStr for ScreenName {
+    type Err = ParseError;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+        if raw.is_empty() || raw.starts_with('-') || !raw.chars().all(plain) {
+            return Err(ParseError::BadScreenName(raw.to_owned()));
+        }
+        Ok(Self(raw.to_owned()))
+    }
+}
+
+const SCREEN_PREFIX: &str = "screen:";
+
+/// Something video can be taken from.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum VideoSource {
+    Camera(CapturePath),
+    Screen(ScreenName),
+}
+
+impl FromStr for VideoSource {
+    type Err = ParseError;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        match raw.strip_prefix(SCREEN_PREFIX) {
+            Some(name) => name.parse().map(Self::Screen),
+            None => raw.parse().map(Self::Camera),
+        }
+    }
+}
+
+impl fmt::Display for VideoSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Camera(path) => path.fmt(f),
+            Self::Screen(name) => write!(f, "{SCREEN_PREFIX}{name}"),
+        }
+    }
+}
+
+const WINDOW: &str = "window";
+
+/// Somewhere video can be shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum VideoTarget {
+    /// A v4l2loopback device, which programs see as a camera.
+    Camera(VideoNode),
+    /// A new window on the desktop.
+    Window,
+}
+
+impl FromStr for VideoTarget {
+    type Err = ParseError;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        if raw == WINDOW {
+            Ok(Self::Window)
+        } else {
+            raw.parse().map(Self::Camera)
+        }
+    }
+}
+
+impl fmt::Display for VideoTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Camera(node) => node.fmt(f),
+            Self::Window => f.write_str(WINDOW),
         }
     }
 }
@@ -158,7 +245,7 @@ macro_rules! display_inner {
     )*};
 }
 
-display_inner!(SshHost, SourceName, SinkName, CapturePath);
+display_inner!(SshHost, SourceName, SinkName, CapturePath, ScreenName);
 
 #[cfg(test)]
 mod tests {
@@ -225,6 +312,26 @@ mod tests {
         assert_eq!(UsbDevice::in_sysfs_path(path), None);
         assert_eq!(UsbDevice::from_port(""), None);
         assert_eq!(UsbDevice::from_port("usb1"), None);
+    }
+
+    #[test]
+    fn video_sources_and_targets_round_trip_as_text() {
+        for text in ["/dev/video2", "screen:HDMI-A-1"] {
+            assert_eq!(text.parse::<VideoSource>().unwrap().to_string(), text);
+        }
+        for text in ["/dev/video4", "window"] {
+            assert_eq!(text.parse::<VideoTarget>().unwrap().to_string(), text);
+        }
+        for bad in ["screen:", "screen:-o", "screen:a b", "window"] {
+            assert!(bad.parse::<VideoSource>().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn gnome_and_sway_names_for_a_connector_match() {
+        let name = |s: &str| s.parse::<ScreenName>().unwrap();
+        assert!(name("HDMI-A-1").same_connector(&name("HDMI-1")));
+        assert!(!name("HDMI-A-1").same_connector(&name("DP-1")));
     }
 
     #[test]

@@ -1,0 +1,199 @@
+//! Screens as video sources, and windows to show video in.
+//!
+//! Both are shell scripts that work the same here and over SSH. They use what
+//! the desktop there already has: `wf-recorder` on sway and other wlroots
+//! compositors, Mutter's screen cast interface with GStreamer on GNOME.
+
+use crate::domain::ScreenName;
+use crate::server::SessionId;
+use crate::video::pipeline::Quality;
+
+const GNOME_LIST: &str = include_str!("gnome_list.py");
+const GNOME_CAPTURE: &str = include_str!("gnome_capture.py");
+
+/// Finds the graphical session, which an SSH login is not part of.
+const SESSION: &str = r#"
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
+if [ -z "${WAYLAND_DISPLAY:-}" ]; then
+  WAYLAND_DISPLAY=$(systemctl --user show-environment 2>/dev/null | sed -n 's/^WAYLAND_DISPLAY=//p')
+  if [ ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; then
+    # The newest socket belongs to the session started last.
+    for socket in $(ls -tr "$XDG_RUNTIME_DIR" 2>/dev/null); do
+      [ -S "$XDG_RUNTIME_DIR/$socket" ] && case $socket in wayland-*) WAYLAND_DISPLAY=$socket ;; esac
+    done
+  fi
+  export WAYLAND_DISPLAY
+fi
+python=/usr/bin/python3
+[ -x "$python" ] || python=python3
+"#;
+
+/// Appends a line per screen, in the format of the video device list:
+/// `name, desktop, "screen", "", "", "", description`. A `needs-wf-recorder`
+/// line says why a sway screen cannot be offered.
+const LIST: &str = r#"
+screens=
+if pgrep -u "$(id -u)" -x gnome-shell >/dev/null 2>&1; then
+  screens=$("$python" -c "$1" 2>/dev/null | while IFS="$(printf '\t')" read -r name label; do
+    printf '%s\tgnome\tscreen\t\t\t\t%s\n' "$name" "$label"
+  done)
+fi
+if [ -z "$screens" ] && [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; then
+  if command -v wf-recorder >/dev/null; then
+    screens=$(timeout 3 wf-recorder -L 2>/dev/null |
+      sed -n 's/^[0-9]*\. Name: \([^ ]*\) Description: \(.*\)$/\1\twlroots\tscreen\t\t\t\t\2/p')
+  elif command -v swaymsg >/dev/null; then
+    screens=$(printf -- '-\t-\tneeds-wf-recorder\t\t\t\t-')
+  fi
+fi
+[ -z "$screens" ] || printf '%s\n' "$screens"
+"#;
+
+/// Writes a screen to standard output as H.264 in MPEG-TS, reporting progress
+/// on standard error. Arguments: desktop, screen, width, height, kbit per
+/// second, session tag, GNOME recorder.
+const CAPTURE: &str = r#"
+desktop=$1 screen=$2 width=$3 height=$4 kbit=$5 tag=$6 gnome=$7
+record() {
+  if [ "$desktop" = gnome ]; then
+    exec "$python" -c "$gnome" "$screen" "$width" "$height" "$kbit" "comment=$tag"
+  fi
+  # The odd program name lets the cleanup watchdog find it.
+  exec -a "wf-recorder comment=$tag" wf-recorder -y -D -r 30 -o "$screen" \
+    -c libx264 -x yuv420p \
+    -F "scale=$width:$height:force_original_aspect_ratio=decrease:force_divisible_by=2" \
+    -p preset=ultrafast -p tune=zerolatency -p g=30 \
+    -p crf=23 -p "maxrate=${kbit}k" -p "bufsize=$((kbit / 4))k" \
+    -m mpegts -f pipe:3 3>&1 >/dev/null
+}
+# ffmpeg only repackages, but counts frames the same way as for cameras.
+exec ffmpeg -hide_banner -loglevel error -probesize 4096 -analyzeduration 0 \
+  -f mpegts -i - -c copy -flush_packets 1 -nostats -progress pipe:2 \
+  -metadata "comment=$tag" -f mpegts - < <(record)
+"#;
+
+/// Shows video from standard input in a window. Arguments: title, session tag.
+const WINDOW: &str = r#"
+export SDL_VIDEODRIVER=wayland
+exec -a "ffplay comment=$2" ffplay -hide_banner -loglevel error -autoexit \
+  -window_title "$1" -fflags nobuffer -flags low_delay -framedrop \
+  -probesize 4096 -analyzeduration 0 -f mpegts -i -
+"#;
+
+/// Which interface a screen is recorded through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Desktop {
+    Wlroots,
+    Gnome,
+}
+
+impl Desktop {
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "wlroots" => Some(Self::Wlroots),
+            "gnome" => Some(Self::Gnome),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Wlroots => "wlroots",
+            Self::Gnome => "gnome",
+        }
+    }
+}
+
+/// A script with the arguments to run it with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Script {
+    pub body: String,
+    pub args: Vec<String>,
+}
+
+fn script(body: &str, args: Vec<String>) -> Script {
+    Script {
+        body: format!("{SESSION}{body}"),
+        args,
+    }
+}
+
+pub fn list() -> Script {
+    script(LIST, vec![GNOME_LIST.to_owned()])
+}
+
+pub fn capture(
+    desktop: Desktop,
+    screen: &ScreenName,
+    quality: Quality,
+    session: SessionId,
+) -> Script {
+    let f = quality.format();
+    let args = vec![
+        desktop.name().to_owned(),
+        screen.to_string(),
+        f.width.to_string(),
+        f.height.to_string(),
+        f.kbit_per_second.to_string(),
+        session.tag(),
+        GNOME_CAPTURE.to_owned(),
+    ];
+    script(CAPTURE, args)
+}
+
+pub fn window(title: &str, session: SessionId) -> Script {
+    script(WINDOW, vec![title.to_owned(), session.tag()])
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+
+    use super::*;
+
+    fn syntax_is_valid(script: &Script) {
+        let status = Command::new("bash")
+            .args(["-n", "-c", &script.body])
+            .status()
+            .unwrap();
+        assert!(status.success(), "{}", script.body);
+    }
+
+    #[test]
+    fn scripts_are_valid_bash() {
+        let screen = "DP-1".parse().unwrap();
+        syntax_is_valid(&list());
+        syntax_is_valid(&capture(
+            Desktop::Gnome,
+            &screen,
+            Quality::Low,
+            SessionId(1),
+        ));
+        syntax_is_valid(&window("title", SessionId(1)));
+    }
+
+    #[test]
+    fn capture_passes_the_screen_size_and_cleanup_tag() {
+        let screen = "HDMI-A-1".parse().unwrap();
+        let script = capture(Desktop::Wlroots, &screen, Quality::Medium, SessionId(7));
+        assert_eq!(
+            script.args[..6],
+            [
+                "wlroots",
+                "HDMI-A-1",
+                "1280",
+                "720",
+                "4000",
+                "lanaudio_00000007_"
+            ]
+        );
+    }
+
+    #[test]
+    fn desktops_survive_the_trip_through_the_list() {
+        for desktop in [Desktop::Wlroots, Desktop::Gnome] {
+            assert_eq!(Desktop::from_name(desktop.name()), Some(desktop));
+        }
+    }
+}
