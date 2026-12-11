@@ -6,7 +6,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::DirBuilderExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -27,12 +27,22 @@ const CLEANUP_LIMIT: Duration = Duration::from_secs(5);
 /// Set on the askpass program's environment so it knows its role.
 pub const ASKPASS_MARKER: &str = "LANAUDIO_ASKPASS";
 
+/// What to do if logging in needs something from the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Login {
+    /// Run this program to ask for it.
+    Ask(PathBuf),
+    /// Leave it to `ssh`, which can use a terminal if there is one.
+    Default,
+    /// Fail rather than ask, for attempts the user did not start.
+    Silent,
+}
+
 #[derive(Debug, Clone)]
 pub struct Options {
     pub host: SshHost,
     pub session: SessionId,
-    /// Program `ssh` runs to ask the user for a password or confirmation.
-    pub askpass: Option<PathBuf>,
+    pub login: Login,
     /// Alternative to `~/.ssh/config`.
     pub config_file: Option<PathBuf>,
 }
@@ -116,8 +126,8 @@ impl Session {
             control: dir.join("control"),
             config_file: options.config_file.clone(),
         };
-        let master = start_master(&ssh, options.askpass.as_deref())
-            .inspect_err(|_| drop(fs::remove_dir_all(&dir)))?;
+        let master =
+            start_master(&ssh, &options.login).inspect_err(|_| drop(fs::remove_dir_all(&dir)))?;
         // From here on, dropping `session` undoes whatever has been done.
         let mut session = Self {
             socket: dir.join("audio"),
@@ -256,8 +266,13 @@ impl Session {
     }
 }
 
-fn start_master(ssh: &Ssh, askpass: Option<&Path>) -> io::Result<Child> {
-    let mut command = ssh.command(&[
+fn start_master(ssh: &Ssh, login: &Login) -> io::Result<Child> {
+    let silent: &[&str] = if *login == Login::Silent {
+        &["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
+    } else {
+        &[]
+    };
+    let mut options = vec![
         "-M",
         "-o",
         "ControlPersist=no",
@@ -267,8 +282,10 @@ fn start_master(ssh: &Ssh, askpass: Option<&Path>) -> io::Result<Child> {
         "ServerAliveCountMax=3",
         "-o",
         "StreamLocalBindUnlink=yes",
-    ]);
-    if let Some(program) = askpass {
+    ];
+    options.extend(silent);
+    let mut command = ssh.command(&options);
+    if let Login::Ask(program) = login {
         command
             .env("SSH_ASKPASS", program)
             .env("SSH_ASKPASS_REQUIRE", "force")

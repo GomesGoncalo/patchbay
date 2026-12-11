@@ -2,7 +2,7 @@
 //! video through ffmpeg and serial ports through pseudo-terminals.
 
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::audio::{Audio, AudioRoute};
 use crate::controller::{Connector, Inventory, Link};
@@ -12,7 +12,7 @@ use crate::pipeline::{Pipeline, Route, Settings};
 use crate::relay::Status;
 use crate::serial::{self, Serial, SerialDevice, SerialPipe};
 use crate::server::{self, AudioServer, SessionId};
-use crate::ssh::{Options, Session};
+use crate::ssh::{Login, Options, Session};
 use crate::video::backend::{self, Video};
 use crate::video::devices::VideoDevices;
 use crate::video::pipeline::VideoPipe;
@@ -107,11 +107,16 @@ fn inventory(server: &AudioServer, video: VideoDevices, serial: Vec<SerialDevice
 impl Connector for SshConnector {
     type Link = SshLink;
 
-    fn connect(&mut self, host: &SshHost) -> Result<SshLink, String> {
+    fn connect(&mut self, host: &SshHost, may_ask: bool) -> Result<SshLink, String> {
+        let login = match &self.askpass {
+            _ if !may_ask => Login::Silent,
+            Some(program) => Login::Ask(program.clone()),
+            None => Login::Default,
+        };
         let session = Session::open(&Options {
             host: host.clone(),
             session: new_session_id(),
-            askpass: self.askpass.clone(),
+            login,
             config_file: self.config_file.clone(),
         })
         .map_err(|e| e.to_string())?;
@@ -138,6 +143,10 @@ impl Connector for SshConnector {
 
     fn apply_local(&mut self, pipeline: &Pipeline) {
         self.local.apply(pipeline);
+    }
+
+    fn retry_local(&mut self, now: Instant) {
+        self.local.retry_failed(now);
     }
 
     fn local_routes(&self) -> Vec<(Route, Status)> {
@@ -167,6 +176,10 @@ impl Link for SshLink {
 
     fn apply(&mut self, pipeline: &Pipeline) {
         self.engine.apply(pipeline);
+    }
+
+    fn retry_failed(&mut self, now: Instant) {
+        self.engine.retry_failed(now);
     }
 
     fn routes(&self) -> Vec<(Route, Status)> {

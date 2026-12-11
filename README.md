@@ -30,6 +30,11 @@ install -Dm644 lanaudio.desktop ~/.local/share/applications/lanaudio.desktop
 3. Confirm what will be created on the other computer.
 4. Click a wire to see its status, change its settings, or remove it.
 
+If the connection drops, because the other computer slept or the network went
+away, lanaudio reconnects and restores the wires. It never pops up a password
+dialog on its own: if the login needs one, press **Connect**. A wire that fails
+is retried, less often each time.
+
 Cameras and serial ports are remembered by identity (`/dev/v4l/by-id`,
 `/dev/serial/by-id`), so a wire stays with its device even if `/dev/video0` and
 `/dev/video2` swap.

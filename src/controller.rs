@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use crate::devices::{AudioInput, AudioOutput};
 use crate::domain::SshHost;
+use crate::engine::retry_delay;
 use crate::pipeline::{Direction, Pipeline, Route};
 use crate::relay::Status;
 use crate::serial::SerialDevice;
@@ -30,6 +31,8 @@ pub enum Connection {
     Disconnected,
     Connecting,
     Connected,
+    /// The connection was lost and is being re-established; holds why.
+    Reconnecting(String),
     Failed(String),
 }
 
@@ -55,10 +58,13 @@ pub enum Command {
 pub trait Connector {
     type Link: Link;
 
-    fn connect(&mut self, host: &SshHost) -> Result<Self::Link, String>;
+    /// `may_ask` is false for attempts the user did not just start, which must
+    /// not pop up password dialogs.
+    fn connect(&mut self, host: &SshHost, may_ask: bool) -> Result<Self::Link, String>;
     fn local_inventory(&mut self) -> Inventory;
     /// Runs the wires that stay on this computer.
     fn apply_local(&mut self, pipeline: &Pipeline);
+    fn retry_local(&mut self, now: Instant);
     fn local_routes(&self) -> Vec<(Route, Status)>;
 }
 
@@ -67,7 +73,20 @@ pub trait Link {
     fn check(&mut self) -> Result<(), String>;
     fn remote_inventory(&mut self) -> Inventory;
     fn apply(&mut self, pipeline: &Pipeline);
+    fn retry_failed(&mut self, now: Instant);
     fn routes(&self) -> Vec<(Route, Status)>;
+}
+
+/// Whether trying again without asking the user anything is pointless.
+fn needs_the_user(error: &str) -> bool {
+    ["Permission denied", "Host key verification failed"]
+        .iter()
+        .any(|sign| error.contains(sign))
+}
+
+struct Reconnect {
+    due: Instant,
+    attempts: u32,
 }
 
 fn stays_here(route: &Route) -> bool {
@@ -78,6 +97,9 @@ fn stays_here(route: &Route) -> bool {
 struct Core<C: Connector> {
     connector: C,
     link: Option<C::Link>,
+    host: Option<SshHost>,
+    /// Set while a lost connection should be re-established.
+    reconnect: Option<Reconnect>,
     pipeline: Pipeline,
     snapshot: Snapshot,
 }
@@ -87,6 +109,8 @@ impl<C: Connector> Core<C> {
         Self {
             connector,
             link: None,
+            host: None,
+            reconnect: None,
             pipeline: Pipeline::default(),
             snapshot: Snapshot::default(),
         }
@@ -95,20 +119,21 @@ impl<C: Connector> Core<C> {
     fn handle(&mut self, command: Command, publish: &mut impl FnMut(&Snapshot)) {
         match command {
             Command::Connect(host) => {
+                self.reconnect = None;
                 self.disconnect(Connection::Connecting);
                 publish(&self.snapshot);
-                match self.connector.connect(&host) {
-                    Ok(mut link) => {
-                        link.apply(&self.pipeline.only(|r| !stays_here(r)));
-                        self.link = Some(link);
-                        self.snapshot.connection = Connection::Connected;
-                        self.rescan();
-                    }
+                match self.connector.connect(&host, true) {
+                    Ok(link) => self.connected(link),
                     Err(e) => self.snapshot.connection = Connection::Failed(e),
                 }
+                self.host = Some(host);
             }
-            Command::Disconnect => self.disconnect(Connection::Disconnected),
+            Command::Disconnect => {
+                self.reconnect = None;
+                self.disconnect(Connection::Disconnected);
+            }
             Command::Quit => {
+                self.reconnect = None;
                 self.connector.apply_local(&Pipeline::default());
                 self.disconnect(Connection::Disconnected);
             }
@@ -120,8 +145,16 @@ impl<C: Connector> Core<C> {
                 }
             }
         }
-        self.tick();
+        self.refresh_routes();
         publish(&self.snapshot);
+    }
+
+    fn connected(&mut self, mut link: C::Link) {
+        link.apply(&self.pipeline.only(|r| !stays_here(r)));
+        self.link = Some(link);
+        self.reconnect = None;
+        self.snapshot.connection = Connection::Connected;
+        self.rescan();
     }
 
     fn disconnect(&mut self, connection: Connection) {
@@ -131,11 +164,51 @@ impl<C: Connector> Core<C> {
         self.snapshot.routes = self.connector.local_routes();
     }
 
-    /// Notices a lost connection and refreshes route statuses.
-    fn tick(&mut self) {
+    /// Periodic upkeep: notices a lost connection, reconnects, and retries
+    /// failed wires.
+    fn tick(&mut self, now: Instant) {
         if let Some(Err(e)) = self.link.as_mut().map(Link::check) {
-            self.disconnect(Connection::Failed(e));
+            self.disconnect(Connection::Reconnecting(e));
+            self.reconnect = Some(Reconnect {
+                due: now + retry_delay(0),
+                attempts: 0,
+            });
         }
+        self.try_reconnecting(now);
+        self.connector.retry_local(now);
+        if let Some(link) = &mut self.link {
+            link.retry_failed(now);
+        }
+        self.refresh_routes();
+    }
+
+    fn try_reconnecting(&mut self, now: Instant) {
+        let Some(attempts) = self
+            .reconnect
+            .as_ref()
+            .filter(|r| now >= r.due)
+            .map(|r| r.attempts + 1)
+        else {
+            return;
+        };
+        let Some(host) = &self.host else { return };
+        match self.connector.connect(host, false) {
+            Ok(link) => self.connected(link),
+            Err(e) if needs_the_user(&e) => {
+                self.reconnect = None;
+                self.snapshot.connection = Connection::Failed(e);
+            }
+            Err(e) => {
+                self.reconnect = Some(Reconnect {
+                    due: now + retry_delay(attempts),
+                    attempts,
+                });
+                self.snapshot.connection = Connection::Reconnecting(e);
+            }
+        }
+    }
+
+    fn refresh_routes(&mut self) {
         let mut routes = self.connector.local_routes();
         if let Some(link) = &self.link {
             routes.extend(link.routes());
@@ -213,7 +286,7 @@ fn run<C: Connector>(mut core: Core<C>, inbox: &Receiver<Command>, outbox: &Send
                     core.rescan();
                     scanned = Instant::now();
                 }
-                core.tick();
+                core.tick(Instant::now());
                 if core.snapshot != before {
                     publish(&core.snapshot);
                 }
@@ -232,9 +305,11 @@ mod tests {
 
     #[derive(Default)]
     struct Fake {
-        refuse: bool,
+        /// Why connecting fails, if it does.
+        refuse: Rc<Cell<Option<&'static str>>>,
         alive: Rc<Cell<bool>>,
         local: Pipeline,
+        asked: Rc<Cell<u32>>,
     }
 
     fn running(pipeline: &Pipeline) -> Vec<(Route, Status)> {
@@ -253,9 +328,12 @@ mod tests {
     impl Connector for Fake {
         type Link = FakeLink;
 
-        fn connect(&mut self, _: &SshHost) -> Result<FakeLink, String> {
-            if self.refuse {
-                return Err("permission denied".into());
+        fn connect(&mut self, _: &SshHost, may_ask: bool) -> Result<FakeLink, String> {
+            if may_ask {
+                self.asked.set(self.asked.get() + 1);
+            }
+            if let Some(why) = self.refuse.get() {
+                return Err(why.into());
             }
             self.alive.set(true);
             Ok(FakeLink {
@@ -271,6 +349,8 @@ mod tests {
         fn apply_local(&mut self, pipeline: &Pipeline) {
             self.local = pipeline.clone();
         }
+
+        fn retry_local(&mut self, _: Instant) {}
 
         fn local_routes(&self) -> Vec<(Route, Status)> {
             running(&self.local)
@@ -289,6 +369,8 @@ mod tests {
         fn apply(&mut self, pipeline: &Pipeline) {
             self.applied = pipeline.clone();
         }
+
+        fn retry_failed(&mut self, _: Instant) {}
 
         fn routes(&self) -> Vec<(Route, Status)> {
             running(&self.applied)
@@ -319,10 +401,9 @@ mod tests {
 
     #[test]
     fn refusal_is_reported() {
-        let mut core = Core::new(Fake {
-            refuse: true,
-            ..Fake::default()
-        });
+        let fake = Fake::default();
+        fake.refuse.set(Some("permission denied"));
+        let mut core = Core::new(fake);
         core.handle(connect(), &mut |_| {});
         assert_eq!(
             core.snapshot.connection,
@@ -364,9 +445,97 @@ mod tests {
         core.handle(Command::SetPipeline(one_wire()), &mut |_| {});
         core.handle(connect(), &mut |_| {});
         alive.set(false);
-        core.tick();
-        assert_eq!(core.snapshot.connection, Connection::Failed("gone".into()));
+        core.tick(Instant::now());
+        assert_eq!(
+            core.snapshot.connection,
+            Connection::Reconnecting("gone".into())
+        );
         assert!(core.snapshot.routes.is_empty());
+    }
+
+    /// A connected core with one wire whose connection has just been lost.
+    struct Lost {
+        core: Core<Fake>,
+        refuse: Rc<Cell<Option<&'static str>>>,
+        asked: Rc<Cell<u32>>,
+        at: Instant,
+    }
+
+    fn lost() -> Lost {
+        let fake = Fake::default();
+        let (alive, refuse) = (Rc::clone(&fake.alive), Rc::clone(&fake.refuse));
+        let asked = Rc::clone(&fake.asked);
+        let mut core = Core::new(fake);
+        core.handle(Command::SetPipeline(one_wire()), &mut |_| {});
+        core.handle(connect(), &mut |_| {});
+        alive.set(false);
+        let at = Instant::now();
+        core.tick(at);
+        Lost {
+            core,
+            refuse,
+            asked,
+            at,
+        }
+    }
+
+    #[test]
+    fn a_lost_connection_comes_back_with_its_wires_and_without_prompting() {
+        let Lost {
+            mut core,
+            asked,
+            at,
+            ..
+        } = lost();
+        core.tick(at + retry_delay(0));
+        assert_eq!(core.snapshot.connection, Connection::Connected);
+        assert_eq!(core.snapshot.routes.len(), 1);
+        // Only the connection the user started was allowed to ask anything.
+        assert_eq!(asked.get(), 1);
+    }
+
+    #[test]
+    fn reconnecting_keeps_trying_while_the_other_computer_is_away() {
+        let Lost {
+            mut core,
+            refuse,
+            at,
+            ..
+        } = lost();
+        refuse.set(Some("no route to host"));
+        let first = at + retry_delay(0);
+        core.tick(first);
+        assert_eq!(
+            core.snapshot.connection,
+            Connection::Reconnecting("no route to host".into())
+        );
+        refuse.set(None);
+        core.tick(first);
+        assert!(core.link.is_none(), "retried too soon");
+        core.tick(first + retry_delay(1));
+        assert_eq!(core.snapshot.connection, Connection::Connected);
+    }
+
+    #[test]
+    fn reconnecting_gives_up_when_a_password_would_be_needed() {
+        let Lost {
+            mut core,
+            refuse,
+            at,
+            ..
+        } = lost();
+        refuse.set(Some("Permission denied (publickey,password)."));
+        core.tick(at + retry_delay(0));
+        assert!(matches!(core.snapshot.connection, Connection::Failed(_)));
+        assert!(core.reconnect.is_none());
+    }
+
+    #[test]
+    fn disconnecting_stops_reconnecting() {
+        let Lost { mut core, at, .. } = lost();
+        core.handle(Command::Disconnect, &mut |_| {});
+        core.tick(at + retry_delay(0));
+        assert_eq!(core.snapshot.connection, Connection::Disconnected);
     }
 
     #[test]

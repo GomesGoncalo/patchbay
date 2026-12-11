@@ -1,5 +1,7 @@
 //! Keeps the running routes matching the pipeline the user has drawn.
 
+use std::time::{Duration, Instant};
+
 use crate::audio::{Audio, AudioRoute};
 use crate::pipeline::{Pipeline, Route, Settings};
 use crate::relay::Status;
@@ -24,6 +26,17 @@ impl Backend for Audio {
     }
 }
 
+/// How long a wire stays failed before being tried again. Grows so that
+/// something permanently broken is not hammered.
+pub fn retry_delay(attempts: u32) -> Duration {
+    Duration::from_secs(match attempts {
+        0 => 3,
+        1 => 10,
+        2 => 30,
+        _ => 60,
+    })
+}
+
 pub struct Engine<B: Backend> {
     backend: B,
     active: Vec<Active<B>>,
@@ -33,6 +46,18 @@ struct Active<B: Backend> {
     route: Route,
     settings: Settings,
     running: Result<B::Running, String>,
+    failed_since: Option<Instant>,
+    /// Restarts since it last worked.
+    attempts: u32,
+}
+
+impl<B: Backend> Active<B> {
+    fn status(&self) -> Status {
+        match &self.running {
+            Ok(running) => running.status(),
+            Err(e) => Status::Failed(e.clone()),
+        }
+    }
 }
 
 impl<B: Backend> Engine<B> {
@@ -48,7 +73,8 @@ impl<B: Backend> Engine<B> {
     }
 
     /// Stops routes that were removed and starts new ones. A route whose
-    /// settings changed is restarted. Others are left alone, even failed ones.
+    /// settings changed is restarted. Others are left alone, even failed ones,
+    /// which [`Engine::retry_failed`] deals with.
     pub fn apply(&mut self, pipeline: &Pipeline) {
         self.active.retain(|a| {
             pipeline.routes().contains(&a.route) && pipeline.settings(&a.route) == a.settings
@@ -61,7 +87,33 @@ impl<B: Backend> Engine<B> {
                     route: route.clone(),
                     settings,
                     running,
+                    failed_since: None,
+                    attempts: 0,
                 });
+            }
+        }
+    }
+
+    /// Restarts wires that have been failed for a while: a capture device may
+    /// have wedged, or something been unplugged and plugged back in.
+    pub fn retry_failed(&mut self, now: Instant) {
+        for active in &mut self.active {
+            match active.status() {
+                Status::Running => {
+                    active.failed_since = None;
+                    active.attempts = 0;
+                }
+                Status::Failed(why) => {
+                    let since = *active.failed_since.get_or_insert(now);
+                    if now.saturating_duration_since(since) >= retry_delay(active.attempts) {
+                        // Stop the old one first: devices can be exclusive.
+                        active.running = Err(why);
+                        active.running = self.backend.start(&active.route, active.settings);
+                        active.failed_since = None;
+                        active.attempts += 1;
+                    }
+                }
+                Status::Starting | Status::Stopped => active.failed_since = None,
             }
         }
     }
@@ -69,13 +121,7 @@ impl<B: Backend> Engine<B> {
     pub fn statuses(&self) -> Vec<(Route, Status)> {
         self.active
             .iter()
-            .map(|active| {
-                let status = match &active.running {
-                    Ok(running) => running.status(),
-                    Err(e) => Status::Failed(e.clone()),
-                };
-                (active.route.clone(), status)
-            })
+            .map(|active| (active.route.clone(), active.status()))
             .collect()
     }
 }
@@ -167,6 +213,41 @@ mod tests {
             engine.statuses(),
             [(route, Status::Failed("unsupported".into()))]
         );
+    }
+
+    #[test]
+    fn a_failed_route_is_retried_after_a_growing_delay() {
+        let log = Log::default();
+        let mut engine = Engine::new(Fake(Rc::clone(&log)));
+        // The fake cannot start anything but inputs, so this one keeps failing.
+        let route = Route::ReceiveNewSpeaker {
+            play_on: "hp".parse().unwrap(),
+        };
+        engine.apply(&pipeline(std::slice::from_ref(&route)));
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let attempts = |engine: &Engine<Fake>| engine.active[0].attempts;
+
+        engine.retry_failed(at(0));
+        engine.retry_failed(at(2));
+        assert_eq!(attempts(&engine), 0);
+        engine.retry_failed(at(3));
+        assert_eq!(attempts(&engine), 1);
+        // The second wait is longer.
+        engine.retry_failed(at(4));
+        engine.retry_failed(at(13));
+        assert_eq!(attempts(&engine), 1);
+        engine.retry_failed(at(14));
+        assert_eq!(attempts(&engine), 2);
+    }
+
+    #[test]
+    fn a_working_route_is_left_alone() {
+        let log = Log::default();
+        let mut engine = Engine::new(Fake(Rc::clone(&log)));
+        engine.apply(&pipeline(&[send("a")]));
+        engine.retry_failed(Instant::now() + Duration::from_secs(3600));
+        assert_eq!(*log.borrow(), ["start a"]);
     }
 
     #[test]

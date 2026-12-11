@@ -13,14 +13,14 @@ use lanaudio::serial::{
     Baud, SerialPipe, device_command_here, remote_virtual_port, virtual_port_command_here,
 };
 use lanaudio::server::{self, Label, SessionId};
-use lanaudio::ssh::{Options, Session};
+use lanaudio::ssh::{Login, Options, Session};
 
 fn options() -> Options {
     let config = std::env::var_os("LANAUDIO_TEST_SSH_CONFIG").unwrap();
     Options {
         host: "lanaudio-test".parse().unwrap(),
         session: SessionId(std::process::id()),
-        askpass: None,
+        login: Login::Default,
         config_file: Some(PathBuf::from(config)),
     }
 }

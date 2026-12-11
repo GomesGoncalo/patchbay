@@ -511,7 +511,7 @@ impl App {
         let connection = self.state.borrow().snapshot.connection.clone();
         match connection {
             Connection::Connecting => {}
-            Connection::Connected => self.send(Command::Disconnect),
+            Connection::Connected | Connection::Reconnecting(_) => self.send(Command::Disconnect),
             Connection::Disconnected | Connection::Failed(_) => {
                 match self.widgets.host.text().parse::<SshHost>() {
                     Ok(host) => self.ask_to_connect(host),
@@ -612,7 +612,10 @@ impl App {
     /// Replaces the wires, and the host too unless a connection is in use.
     fn use_config(&self, loaded: Config) {
         let connection = self.state.borrow().snapshot.connection.clone();
-        let connected = matches!(connection, Connection::Connected | Connection::Connecting);
+        let connected = matches!(
+            connection,
+            Connection::Connected | Connection::Connecting | Connection::Reconnecting(_)
+        );
         let changes = self.consequences(&loaded.pipeline);
         let app = self.clone();
         let apply = move || {
@@ -668,7 +671,12 @@ impl App {
             let state = self.state.borrow();
             (
                 state.config.pipeline.clone().add(route.clone()),
-                state.snapshot.connection == Connection::Connected,
+                // While reconnecting, a new wire starts as soon as the link
+                // is back, so it needs permission now.
+                matches!(
+                    state.snapshot.connection,
+                    Connection::Connected | Connection::Reconnecting(_)
+                ),
                 model::consequence(&route, &state.snapshot),
             )
         };
@@ -780,6 +788,7 @@ impl App {
         let connection = &state.snapshot.connection;
         self.widgets.connect.set_label(match connection {
             Connection::Connected => "Disconnect",
+            Connection::Reconnecting(_) => "Stop reconnecting",
             Connection::Connecting => "Connecting…",
             Connection::Disconnected | Connection::Failed(_) => "Connect",
         });
@@ -819,6 +828,9 @@ impl App {
                 }
             }
             (None, Connection::Failed(e)) => e.clone(),
+            (None, Connection::Reconnecting(e)) => {
+                format!("Connection lost, reconnecting… ({e})")
+            }
             (None, _) => "Drag from a source to a destination to add a wire, \
                           or click both ends. Click a wire to inspect it."
                 .to_owned(),
