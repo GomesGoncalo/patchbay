@@ -7,4 +7,5 @@ pub mod domain;
 pub mod pipeline;
 pub mod pulse;
 pub mod relay;
+pub mod remote;
 pub mod server;
