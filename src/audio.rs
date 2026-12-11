@@ -5,7 +5,7 @@ use crate::domain::SessionId;
 use crate::domain::{SinkName, SourceName};
 use crate::engine::Running;
 use crate::linux::pactl::{self, AudioServer, Label, VirtualMic, VirtualSpeaker};
-use crate::pipeline::{Route, Settings, Volume};
+use crate::pipeline::{Buffering, Route, Settings, Volume};
 use crate::platform::{AudioHost, Current};
 use crate::pulse::{PulsePlayer, PulseRecorder};
 use crate::relay::{Player, Recorder, Relay, Stage, Status, Timing};
@@ -105,7 +105,7 @@ impl Ends {
         let relay = Relay::start(
             Timing {
                 delay_ms: settings.delay.ms(),
-                ..Timing::default()
+                buffering: settings.buffering,
             },
             move || record(from),
             move || play(into),
@@ -139,6 +139,11 @@ impl Running for AudioRoute {
 
     fn set_volume(&self, volume: Volume) -> bool {
         self.relay.set_volume(volume);
+        true
+    }
+
+    fn set_buffering(&self, buffering: Buffering) -> bool {
+        self.relay.set_buffering(buffering);
         true
     }
 

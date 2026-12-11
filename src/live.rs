@@ -14,7 +14,7 @@ use crate::domain::SshHost;
 use crate::engine::{Backend, Engine, Running};
 use crate::linux;
 use crate::linux::pactl::{self, AudioServer};
-use crate::pipeline::{Pipeline, Route, Settings, Volume};
+use crate::pipeline::{Buffering, Pipeline, Route, Settings, Volume};
 use crate::platform::{AudioHost, ClipboardHost, Current, SerialHost, VideoHost};
 use crate::relay::Status;
 use crate::serial::{Serial, SerialDevice, SerialPipe};
@@ -99,6 +99,13 @@ impl Running for Carrier {
     fn set_volume(&self, volume: Volume) -> bool {
         match self {
             Self::Audio(route) => route.set_volume(volume),
+            Self::Video(_) | Self::Serial(_) | Self::Clipboard(_) => false,
+        }
+    }
+
+    fn set_buffering(&self, buffering: Buffering) -> bool {
+        match self {
+            Self::Audio(route) => route.set_buffering(buffering),
             Self::Video(_) | Self::Serial(_) | Self::Clipboard(_) => false,
         }
     }
