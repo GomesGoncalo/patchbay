@@ -1,0 +1,120 @@
+# lanaudio
+
+Pipe audio, video and serial ports between this computer and another one over
+SSH, by drawing wires between them.
+
+Nothing is installed or written to disk on the other computer, and nothing there
+needs root. What gets created there disappears when you disconnect, quit, or
+lose the network.
+
+## Run
+
+```bash
+cargo run --release
+```
+
+To add it to your application launcher:
+
+```bash
+cargo install --path .
+install -Dm644 lanaudio.desktop ~/.local/share/applications/lanaudio.desktop
+```
+
+## Use
+
+1. Type the SSH host (anything `ssh` accepts, including aliases from
+   `~/.ssh/config`) and press **Connect**. Passwords and passphrases are asked
+   for in a dialog and never stored.
+2. Drag from a source to a destination, or click one and then the other. Only
+   compatible ends light up.
+3. Confirm what will be created on the other computer.
+4. Click a wire to see its status, change its settings, or remove it.
+
+Your setup is saved automatically. **Save…** and **Load…** keep more than one.
+
+| Wire | What happens |
+|---|---|
+| Your input → *New virtual microphone* | A microphone appears on the other computer |
+| *New virtual speaker* → your output | A speaker appears there; what plays on it, you hear here |
+| Their output → your output | You hear what they are already playing there |
+| Your input → your output | You hear your own input; needs no connection |
+| A camera or capture card → a virtual camera on the other side | Video, either direction |
+| A serial port → *New virtual serial port* on the other side | The port appears there, either direction |
+
+Wire settings: audio can be delayed (to line it up with video), video has three
+quality levels, and serial ports have a baud rate.
+
+## What is needed
+
+This computer: PipeWire with `pipewire-pulse` (or PulseAudio), `pactl`, `ssh`,
+GTK 4 and libadwaita. `ffmpeg` for video, `python3` for serial ports.
+
+The other computer:
+
+| For | Needs |
+|---|---|
+| Audio | SSH access, `bash`, `pactl`, a running `pipewire-pulse` |
+| Video | `ffmpeg`, and `v4l2loopback` to receive it |
+| Serial | `python3` to receive a port; access to the device to share one |
+
+### Virtual cameras
+
+Receiving video needs a v4l2loopback device on the receiving side. Creating one
+needs root, so lanaudio leaves that to you:
+
+```bash
+sudo modprobe v4l2loopback exclusive_caps=1 card_label=lanaudio
+```
+
+Each virtual camera takes one source. To feed, say, a webcam and a set-top box
+capture separately, add a second one:
+
+```bash
+sudo v4l2loopback-ctl add -x 1 -n "lanaudio stb"
+```
+
+`exclusive_caps=1` (`-x 1`) is what makes browsers list the camera.
+
+### Serial ports
+
+The mirrored port appears at `$XDG_RUNTIME_DIR/lanaudio-<name>`, for example
+`/run/user/1000/lanaudio-ttyUSB0`. Opening the real port usually requires being
+in the `dialout` or `uucp` group.
+
+The baud rate is the one set on the wire; changes made by a program using the
+virtual port are not passed on. Neither are the control lines (DTR, RTS), so
+flashing boards that rely on auto-reset will not work.
+
+## How it works
+
+One SSH connection carries everything, so no ports are opened.
+
+- **Audio:** the other computer's PulseAudio socket is forwarded here, and
+  lanaudio talks to it like any local client. Each wire keeps at most about
+  80 ms queued and drops the oldest audio after a stall.
+- **Video:** `ffmpeg` encodes low latency H.264 on one side and decodes into the
+  virtual camera on the other.
+- **Serial:** a short script on each side joins the real port to a
+  pseudo-terminal.
+- **Cleanup:** a small shell loop on the other computer waits for a heartbeat.
+  If it stops for 10 seconds, it removes the virtual devices and processes that
+  this session created.
+
+## Develop
+
+```bash
+cargo fmt && cargo clippy --all-targets -- -D warnings && cargo test
+```
+
+Tests that need real services are ignored by default:
+
+```bash
+# A running audio server and ffmpeg
+cargo test -- --ignored --test-threads=1
+```
+
+They also read `LANAUDIO_TEST_SSH_CONFIG`, an ssh config defining a host called
+`lanaudio-test`, and `LANAUDIO_TEST_LOOPBACK`, an unused v4l2loopback device.
+Without those, the tests that need them fail.
+
+`LANAUDIO_SSH_CONFIG` makes the app use another ssh config file.

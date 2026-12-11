@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=lanaudio
+Comment=Pipe audio, video and serial ports to another computer over SSH
+Exec=lanaudio
+Icon=audio-card
+Terminal=false
+Categories=AudioVideo;Audio;Network;
