@@ -195,10 +195,16 @@ pub fn long(route: &Route, rates: &Rates) -> String {
     } else if route.kind() == Kind::Serial {
         format!("{speed} · {total} from the device · up {up}")
     } else {
+        let totals = &rates.totals;
         format!(
-            "{speed} · {} ms buffered · {:.1} s dropped · up {up}",
-            rates.totals.queued_ms,
-            rates.totals.dropped_ms as f64 / 1000.0
+            "{speed} · {} ms buffered · {:.1} s dropped · {} ran dry · up {up}\n\
+             Buffer in use: {} ms margin + {} ms backlog ({})",
+            totals.queued_ms,
+            totals.dropped_ms as f64 / 1000.0,
+            totals.underruns,
+            totals.margin_ms,
+            totals.backlog_ms,
+            if totals.adaptive { "adaptive" } else { "fixed" },
         )
     }
 }
@@ -295,6 +301,10 @@ mod tests {
             totals: Counters {
                 queued_ms: 20,
                 dropped_ms: 1500,
+                margin_ms: 40,
+                backlog_ms: 80,
+                underruns: 2,
+                adaptive: true,
                 ..Counters::default()
             },
             uptime: Duration::from_secs(3723),
@@ -307,7 +317,8 @@ mod tests {
         assert_eq!(short(&route, &struggling), "1.5 Mbit/s · dropping");
         assert_eq!(
             long(&route, &rates),
-            "1.5 Mbit/s · 20 ms buffered · 1.5 s dropped · up 1h 02m"
+            "1.5 Mbit/s · 20 ms buffered · 1.5 s dropped · 2 ran dry · up 1h 02m\n\
+             Buffer in use: 40 ms margin + 80 ms backlog (adaptive)"
         );
     }
 }

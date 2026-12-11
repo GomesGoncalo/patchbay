@@ -8,6 +8,10 @@ pub(super) struct Bar {
     pub(super) info: gtk::Label,
     pub(super) delay_box: gtk::Box,
     pub(super) delay: gtk::SpinButton,
+    pub(super) buffer_box: gtk::Box,
+    pub(super) buffer_mode: gtk::DropDown,
+    pub(super) margin: gtk::SpinButton,
+    pub(super) backlog: gtk::SpinButton,
     pub(super) volume_box: gtk::Box,
     pub(super) volume: gtk::Scale,
     pub(super) quality: gtk::DropDown,
@@ -48,6 +52,31 @@ impl Bar {
         delay_box.append(&gtk::Label::new(Some("Delay (ms)")));
         delay_box.append(&delay);
         delay_box.set_visible(false);
+        let buffer_mode = gtk::DropDown::from_strings(&["Fixed buffer", "Adaptive buffer"]);
+        buffer_mode.set_tooltip_text(Some(
+            "Fixed uses the margin and backlog below. Adaptive grows the margin \
+             when audio is late or dropped and shrinks it while the link behaves",
+        ));
+        let margin = gtk::SpinButton::with_range(0.0, f64::from(Margin::MAX_MS), 10.0);
+        margin.set_tooltip_text(Some(
+            "Audio held back before playing resumes after running dry",
+        ));
+        let backlog = gtk::SpinButton::with_range(
+            f64::from(Backlog::MIN_MS),
+            f64::from(Backlog::MAX_MS),
+            10.0,
+        );
+        backlog.set_tooltip_text(Some(
+            "Audio allowed to queue before the oldest is dropped, which is the \
+             longest stall that is absorbed",
+        ));
+        let buffer_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        buffer_box.append(&buffer_mode);
+        buffer_box.append(&gtk::Label::new(Some("Margin (ms)")));
+        buffer_box.append(&margin);
+        buffer_box.append(&gtk::Label::new(Some("Backlog (ms)")));
+        buffer_box.append(&backlog);
+        buffer_box.set_visible(false);
         let volume = gtk::Scale::with_range(
             gtk::Orientation::Horizontal,
             0.0,
@@ -79,6 +108,7 @@ impl Bar {
         baud.set_visible(false);
         footer.append(&volume_box);
         footer.append(&delay_box);
+        footer.append(&buffer_box);
         footer.append(&quality);
         let mirror = gtk::CheckButton::with_label("Mirror");
         mirror.set_tooltip_text(Some("Flip the picture left to right"));
@@ -139,6 +169,10 @@ impl Bar {
             info,
             delay_box,
             delay,
+            buffer_box,
+            buffer_mode,
+            margin,
+            backlog,
             volume_box,
             volume,
             quality,
@@ -427,6 +461,7 @@ impl App {
         let serial = kind == Some(Kind::Serial);
         let audio = kind == Some(Kind::Audio);
         self.widgets.bar.delay_box.set_visible(audio);
+        self.widgets.bar.buffer_box.set_visible(audio);
         self.widgets.bar.volume_box.set_visible(audio);
         self.widgets.bar.quality.set_visible(video);
         self.widgets.bar.mirror.set_visible(video);
@@ -462,6 +497,23 @@ impl App {
             .bar
             .delay
             .set_value(f64::from(settings.delay.ms()));
+        let buffering = settings.buffering;
+        let adaptive = buffering.mode == BufferMode::Adaptive;
+        self.widgets
+            .bar
+            .buffer_mode
+            .set_selected(u32::from(adaptive));
+        self.widgets
+            .bar
+            .margin
+            .set_value(f64::from(buffering.margin.ms()));
+        self.widgets
+            .bar
+            .backlog
+            .set_value(f64::from(buffering.backlog.ms()));
+        // The values in use are shown on the wire's info line.
+        self.widgets.bar.margin.set_sensitive(!adaptive);
+        self.widgets.bar.backlog.set_sensitive(!adaptive);
         self.widgets
             .bar
             .volume

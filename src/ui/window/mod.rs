@@ -24,7 +24,9 @@ use crate::controller::{Command, Connection, Controller, Inventory, Snapshot};
 use crate::domain::{SshHost, VideoSource};
 use crate::live::SshConnector;
 use crate::log;
-use crate::pipeline::{Delay, Kind, Outlet, Pipeline, Route, Settings, Volume};
+use crate::pipeline::{
+    Backlog, BufferMode, Delay, Kind, Margin, Outlet, Pipeline, Route, Settings, Volume,
+};
 use crate::prefs::{DevicePrefs, Nickname};
 use crate::presets::Presets;
 use crate::preview::{Listening, Watching};
@@ -336,6 +338,31 @@ impl App {
             // The range of the widget keeps this within bounds.
             if let Ok(delay) = Delay::from_ms(spin.value_as_int().unsigned_abs()) {
                 app.change_settings(|settings| settings.delay = delay);
+            }
+        });
+        let app = self.clone();
+        self.widgets
+            .bar
+            .buffer_mode
+            .connect_selected_notify(move |list| {
+                let mode = if list.selected() == 1 {
+                    BufferMode::Adaptive
+                } else {
+                    BufferMode::Fixed
+                };
+                app.change_settings(|settings| settings.buffering.mode = mode);
+            });
+        let app = self.clone();
+        self.widgets.bar.margin.connect_value_changed(move |spin| {
+            // The range of the widget keeps this within bounds.
+            if let Ok(margin) = Margin::from_ms(spin.value_as_int().unsigned_abs()) {
+                app.change_settings(|settings| settings.buffering.margin = margin);
+            }
+        });
+        let app = self.clone();
+        self.widgets.bar.backlog.connect_value_changed(move |spin| {
+            if let Ok(backlog) = Backlog::from_ms(spin.value_as_int().unsigned_abs()) {
+                app.change_settings(|settings| settings.buffering.backlog = backlog);
             }
         });
         let app = self.clone();
