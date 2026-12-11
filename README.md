@@ -79,11 +79,14 @@ password, you are still prompted for it.
 
 ## Tidying the device list
 
+Click a group's heading, such as **Audio** or **Video**, to collapse it, and
+again to expand it. Wires to its devices stay visible, joined to the heading.
+
 Click a device, then **Rename…** to call it something you'll recognise, such as
 "STB" instead of "HDMI to U3 capture Analog Stereo", or **Hide** to take away one
 you never use. **Show hidden** at the bottom of a column brings them back into
-view so you can unhide them. A device with a wire is always shown. Names and
-hidden devices are kept in `~/.config/lanaudio/devices.json`.
+view so you can unhide them. A device with a wire is always shown. Names,
+hidden devices and collapsed groups are kept in `~/.config/lanaudio/devices.json`.
 
 ## When something goes wrong
 

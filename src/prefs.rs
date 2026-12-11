@@ -1,6 +1,6 @@
-//! How the user likes devices listed: their own names for them, and the ones
-//! they never want to see. Kept apart from setups, so loading one leaves these
-//! alone.
+//! How the user likes devices listed: their own names for them, the ones they
+//! never want to see, and the groups they keep collapsed. Kept apart from
+//! setups, so loading one leaves these alone.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -22,6 +22,10 @@ pub enum PrefsError {
 /// Identifies a device from one run to the next.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct DeviceId(pub String);
+
+/// Identifies a group of devices in one of the columns.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct SectionId(pub String);
 
 const LONGEST: usize = 60;
 
@@ -73,6 +77,7 @@ impl From<Nickname> for String {
 pub struct DevicePrefs {
     names: BTreeMap<DeviceId, Nickname>,
     hidden: BTreeSet<DeviceId>,
+    collapsed: BTreeSet<SectionId>,
 }
 
 impl DevicePrefs {
@@ -97,6 +102,18 @@ impl DevicePrefs {
             self.hidden.insert(id);
         } else {
             self.hidden.remove(&id);
+        }
+    }
+
+    pub fn is_collapsed(&self, id: &SectionId) -> bool {
+        self.collapsed.contains(id)
+    }
+
+    pub fn set_collapsed(&mut self, id: SectionId, collapsed: bool) {
+        if collapsed {
+            self.collapsed.insert(id);
+        } else {
+            self.collapsed.remove(&id);
         }
     }
 
@@ -145,6 +162,7 @@ mod tests {
         let mut prefs = DevicePrefs::default();
         prefs.rename(id("a"), Some("Desk mic".parse().unwrap()));
         prefs.set_hidden(id("b"), true);
+        prefs.set_collapsed(SectionId("c".into()), true);
         prefs.save(&path).unwrap();
         assert_eq!(DevicePrefs::load(&path).unwrap(), prefs);
         fs::remove_dir_all(directory).unwrap();

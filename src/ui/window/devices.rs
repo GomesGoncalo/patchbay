@@ -1,4 +1,5 @@
-//! Naming devices and hiding the ones that are never used.
+//! Naming devices, hiding the ones that are never used, and collapsing groups
+//! of them.
 
 use super::*;
 
@@ -28,6 +29,18 @@ impl App {
             let id = end.id();
             let hidden = state.prefs.is_hidden(&id);
             state.prefs.set_hidden(id, !hidden);
+        }
+        self.prefs_changed();
+    }
+
+    pub(super) fn set_collapsed(&self, side: Side, kind: Kind, collapsed: bool) {
+        {
+            let mut state = self.state.borrow_mut();
+            // The card being wired from may be about to disappear.
+            state.picked = None;
+            state
+                .prefs
+                .set_collapsed(model::section_id(side, kind), collapsed);
         }
         self.prefs_changed();
     }

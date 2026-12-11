@@ -91,21 +91,32 @@ impl App {
         if self.state.borrow().shown == columns {
             return;
         }
-        self.state.borrow_mut().cards.clear();
-        for (container, column) in [&self.widgets.here, &self.widgets.there]
-            .into_iter()
-            .zip(&columns)
+        {
+            let mut state = self.state.borrow_mut();
+            state.cards.clear();
+            state.headings.clear();
+        }
+        for ((side, container), column) in [
+            (Side::Here, &self.widgets.here),
+            (Side::There, &self.widgets.there),
+        ]
+        .into_iter()
+        .zip(&columns)
         {
             while let Some(child) = container.first_child() {
                 container.remove(&child);
             }
             for (kind, ports) in &column.sections {
-                let heading = gtk::Label::new(Some(model::heading(*kind)));
-                heading.set_xalign(0.0);
-                heading.set_margin_top(6);
-                heading.add_css_class("heading");
-                heading.add_css_class("dim-label");
+                let collapsed = column.collapsed.contains(kind);
+                let heading = self.heading(side, *kind, collapsed);
                 container.append(&heading);
+                self.state
+                    .borrow_mut()
+                    .headings
+                    .insert((side, *kind), heading);
+                if collapsed {
+                    continue;
+                }
                 for port in ports {
                     let card = self.card(port);
                     container.append(&card);
@@ -114,6 +125,31 @@ impl App {
             }
         }
         self.state.borrow_mut().shown = columns;
+    }
+
+    /// The title of a group, which collapses or expands it when clicked.
+    fn heading(&self, side: Side, kind: Kind, collapsed: bool) -> gtk::Button {
+        let arrow = gtk::Image::from_icon_name(if collapsed {
+            "pan-end-symbolic"
+        } else {
+            "pan-down-symbolic"
+        });
+        let title = gtk::Label::new(Some(model::heading(kind)));
+        title.add_css_class("heading");
+        let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        content.append(&arrow);
+        content.append(&title);
+        let heading = gtk::Button::new();
+        heading.set_child(Some(&content));
+        heading.set_margin_top(6);
+        heading.add_css_class("flat");
+        heading.add_css_class("section");
+        heading.add_css_class("dim-label");
+        heading.set_tooltip_text(Some(if collapsed { "Expand" } else { "Collapse" }));
+
+        let app = self.clone();
+        heading.connect_clicked(move |_| app.set_collapsed(side, kind, !collapsed));
+        heading
     }
 
     pub(super) fn card(&self, port: &Port) -> gtk::Button {
@@ -191,9 +227,13 @@ impl App {
         }
     }
 
-    /// Vertical centre of a card in canvas coordinates.
+    /// Vertical centre of a card in canvas coordinates, or of its group's
+    /// heading while that is collapsed.
     pub(super) fn height_of(&self, state: &State, end: &End) -> Option<f64> {
-        let card = state.cards.get(end)?;
+        let card = state
+            .cards
+            .get(end)
+            .or_else(|| state.headings.get(&(end.side(), end.kind())))?;
         let middle = gtk::graphene::Point::new(0.0, card.height() as f32 / 2.0);
         let point = card.compute_point(&self.widgets.canvas, &middle)?;
         Some(f64::from(point.y()))

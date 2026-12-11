@@ -3,11 +3,11 @@
 use crate::controller::{Connection, Inventory, Snapshot};
 use crate::domain::{SinkName, SourceName, VideoNode, VideoSource, VideoTarget};
 use crate::pipeline::{Direction, Incompatible, Inlet, Kind, Outlet, Pipeline, Route};
-use crate::prefs::{DeviceId, DevicePrefs};
+use crate::prefs::{DeviceId, DevicePrefs, SectionId};
 use crate::serial::SerialPort;
 
 /// Which column something is in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Side {
     Here,
     There,
@@ -190,6 +190,17 @@ pub struct Column {
     pub sections: Vec<(Kind, Vec<Port>)>,
     /// How many cards the user has hidden, shown or not.
     pub hidden: usize,
+    /// Groups showing only their heading.
+    pub collapsed: Vec<Kind>,
+}
+
+/// What a group is remembered as.
+pub fn section_id(side: Side, kind: Kind) -> SectionId {
+    let side = match side {
+        Side::Here => "here",
+        Side::There => "there",
+    };
+    SectionId(format!("{side}/{}", heading(kind).to_lowercase()))
 }
 
 pub fn heading(kind: Kind) -> &'static str {
@@ -242,7 +253,16 @@ pub fn column(
             _ => sections.push((kind, vec![card])),
         }
     }
-    Column { sections, hidden }
+    let collapsed = sections
+        .iter()
+        .map(|(kind, _)| *kind)
+        .filter(|kind| prefs.is_collapsed(&section_id(side, *kind)))
+        .collect();
+    Column {
+        sections,
+        hidden,
+        collapsed,
+    }
 }
 
 /// Joins two ends, in whichever order the user picked them.
@@ -942,6 +962,15 @@ mod tests {
         let kinds: Vec<Kind> = column.sections.iter().map(|(kind, _)| *kind).collect();
         assert_eq!(kinds, [Kind::Audio, Kind::Clipboard]);
         assert_eq!(column.sections[0].1.len(), 2);
+    }
+
+    #[test]
+    fn a_group_is_collapsed_in_its_own_column_only() {
+        let mut prefs = DevicePrefs::default();
+        prefs.set_collapsed(section_id(Side::There, Kind::Audio), true);
+        let shown = |side| column(side, &snapshot(), &Pipeline::default(), &prefs, false);
+        assert_eq!(shown(Side::There).collapsed, [Kind::Audio]);
+        assert_eq!(shown(Side::Here).collapsed, []);
     }
 
     #[test]

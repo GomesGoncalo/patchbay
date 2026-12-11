@@ -46,6 +46,7 @@ const CSS: &str = "
 .port.picked { outline: 3px solid @accent_color; }
 .port.compatible { outline: 2px dashed @accent_color; }
 .port.incompatible { opacity: 0.35; }
+.section { padding: 2px 4px; }
 ";
 
 struct State {
@@ -58,6 +59,8 @@ struct State {
     /// Where the pointer is while dragging, in canvas coordinates.
     pointer: Option<(f64, f64)>,
     cards: HashMap<End, gtk::Button>,
+    /// The heading of each group, where wires go while it is collapsed.
+    headings: HashMap<(Side, Kind), gtk::Button>,
     shown: [Column; 2],
     controller: Option<Controller>,
     prefs: DevicePrefs,
@@ -255,6 +258,7 @@ impl App {
                 selected: None,
                 pointer: None,
                 cards: HashMap::new(),
+                headings: HashMap::new(),
                 shown: Default::default(),
                 prefs,
                 prefs_path,
