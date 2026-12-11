@@ -9,6 +9,7 @@ use lanaudio::audio::Audio;
 use lanaudio::buffer::bytes_for_ms;
 use lanaudio::engine::Engine;
 use lanaudio::pipeline::{Pipeline, Route};
+use lanaudio::preview::Listening;
 use lanaudio::pulse::{PulsePlayer, PulseRecorder};
 use lanaudio::relay::{Player, Recorder, Relay, Status, Timing};
 use lanaudio::server::{self, AudioServer, Label, SessionId};
@@ -106,4 +107,33 @@ fn every_kind_of_audio_wire_runs_and_cleans_up() {
         assert_eq!(status, Status::Running, "{route:?}");
     }
     assert_eq!(server::remove_stale(&local).unwrap(), 0, "left modules");
+}
+
+#[test]
+#[ignore = "needs an audio server"]
+fn the_level_meter_hears_a_tone() {
+    let server = AudioServer::Local;
+    let session = SessionId(std::process::id().wrapping_add(2));
+    let speaker = server::create_speaker(&server, session, 0, &Label::new("meter test")).unwrap();
+    let sink = speaker
+        .monitor
+        .as_str()
+        .trim_end_matches(".monitor")
+        .parse()
+        .unwrap();
+    let listening = Listening::start(speaker.monitor.clone());
+    let mut app = PulsePlayer::open(&server, &sink).unwrap();
+
+    let tone = tone();
+    let mut loudest: f64 = 0.0;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while loudest < 0.5 && Instant::now() < deadline {
+        app.write(&tone).unwrap();
+        loudest = loudest.max(listening.level().unwrap());
+    }
+
+    drop((listening, app));
+    speaker.remove(&server).unwrap();
+    // The tone is at -12 dB, which is 0.8 of the way up the meter.
+    assert!(loudest > 0.5, "meter only reached {loudest}");
 }

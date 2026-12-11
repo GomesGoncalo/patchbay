@@ -11,6 +11,7 @@ pub mod engine;
 pub mod live;
 pub mod pipeline;
 pub mod presets;
+pub mod preview;
 pub mod process;
 pub mod pulse;
 pub mod relay;

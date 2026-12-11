@@ -52,6 +52,11 @@ one click. **Save…** and **Load…** do the same with files of your choosing.
 | A camera or capture card → a virtual camera on the other side | Video, either direction |
 | A serial port → *New virtual serial port* on the other side | The port appears there, either direction |
 
+To check a device before wiring it, click its card: **Show level** gives a meter
+for an input, and **Preview** opens a window for a camera on this computer (this
+needs `ffplay`). Nothing is opened until you ask, and the preview closes when you
+click a card again.
+
 If a camera or capture card also has sound, selecting its video wire offers
 **Also send its audio**. That adds an ordinary, separate wire, which you can
 delay or remove on its own.

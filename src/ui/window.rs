@@ -19,8 +19,9 @@ use crate::config::{self, Config};
 use crate::controller::{Command, Connection, Controller, Snapshot};
 use crate::domain::SshHost;
 use crate::live::SshConnector;
-use crate::pipeline::{Delay, Pipeline, Route, Settings};
+use crate::pipeline::{Delay, Outlet, Pipeline, Route, Settings};
 use crate::presets::Presets;
+use crate::preview::{Listening, Watching};
 use crate::relay::Status;
 use crate::serial::Baud;
 use crate::video::pipeline::Quality;
@@ -46,6 +47,13 @@ struct State {
     cards: HashMap<End, gtk::Button>,
     shown: (Vec<Port>, Vec<Port>),
     controller: Option<Controller>,
+    /// At most one device is being looked at.
+    preview: Option<Preview>,
+}
+
+enum Preview {
+    Input(Listening),
+    Camera(Watching),
 }
 
 #[derive(Clone)]
@@ -68,6 +76,8 @@ struct Widgets {
     quality: gtk::DropDown,
     baud: gtk::DropDown,
     add_audio: gtk::Button,
+    level: gtk::LevelBar,
+    preview: gtk::Button,
     remove: gtk::Button,
 }
 
@@ -209,6 +219,18 @@ impl App {
         add_audio.set_tooltip_text(Some("Add a separate wire for this device's sound"));
         add_audio.set_visible(false);
         footer.append(&add_audio);
+        let level = gtk::LevelBar::new();
+        level.set_width_request(160);
+        level.set_valign(gtk::Align::Center);
+        // The default colours suggest a high level is bad.
+        for offset in ["low", "high", "full"] {
+            level.remove_offset_value(Some(offset));
+        }
+        level.set_visible(false);
+        footer.append(&level);
+        let preview = gtk::Button::new();
+        preview.set_visible(false);
+        footer.append(&preview);
         footer.append(&remove);
 
         let toasts = adw::ToastOverlay::new();
@@ -242,6 +264,7 @@ impl App {
                 cards: HashMap::new(),
                 shown: Default::default(),
                 controller: Some(controller),
+                preview: None,
             })),
             widgets: Widgets {
                 window,
@@ -262,6 +285,8 @@ impl App {
                 quality,
                 baud,
                 add_audio,
+                level,
+                preview,
                 remove,
             },
         };
@@ -326,6 +351,11 @@ impl App {
                 app.refresh();
             }
         });
+
+        let app = self.clone();
+        self.widgets
+            .preview
+            .connect_clicked(move |_| app.toggle_preview());
 
         let app = self.clone();
         self.widgets.remove.connect_clicked(move |_| {
@@ -396,6 +426,7 @@ impl App {
                 app.pin_devices();
                 app.refresh();
             }
+            app.update_preview();
             // Card positions are only known after layout, so keep redrawing.
             app.widgets.canvas.queue_draw();
             glib::ControlFlow::Continue
@@ -500,6 +531,83 @@ impl App {
             state.config.pipeline.set_settings(&route, after);
         }
         self.pipeline_changed();
+    }
+
+    /// The device a preview would show: the picked card, if it is an input or
+    /// camera on this computer.
+    fn previewable(state: &State) -> Option<&Outlet> {
+        match &state.picked {
+            Some(End::From(outlet @ (Outlet::LocalInput(_) | Outlet::LocalCapture(_)))) => {
+                Some(outlet)
+            }
+            _ => None,
+        }
+    }
+
+    fn toggle_preview(&self) {
+        let started = {
+            let mut state = self.state.borrow_mut();
+            if state.preview.take().is_some() {
+                None
+            } else {
+                match Self::previewable(&state) {
+                    Some(Outlet::LocalInput(input)) => {
+                        Some(Ok(Preview::Input(Listening::start(input.clone()))))
+                    }
+                    Some(Outlet::LocalCapture(capture)) => {
+                        Some(Watching::start(capture).map(Preview::Camera))
+                    }
+                    _ => None,
+                }
+            }
+        };
+        match started {
+            Some(Ok(preview)) => self.state.borrow_mut().preview = Some(preview),
+            Some(Err(e)) => self.toast(&e),
+            None => {}
+        }
+        self.refresh();
+    }
+
+    /// Moves the level meter, and notices a preview that has ended.
+    fn update_preview(&self) {
+        let ended = match &self.state.borrow().preview {
+            Some(Preview::Input(listening)) => match listening.level() {
+                Ok(level) => {
+                    self.widgets.level.set_value(level);
+                    return;
+                }
+                Err(why) => why,
+            },
+            Some(Preview::Camera(watching)) => match watching.ended() {
+                // Closing the window is not worth a message.
+                Some(why) if why.starts_with("exit status: 0") => String::new(),
+                Some(why) => why,
+                None => return,
+            },
+            None => return,
+        };
+        self.state.borrow_mut().preview = None;
+        if !ended.is_empty() {
+            self.toast(&format!("preview: {ended}"));
+        }
+        self.refresh();
+    }
+
+    /// Shows the preview button for whatever can be previewed.
+    fn show_preview_controls(&self, state: &State) {
+        let label = match (&state.preview, Self::previewable(state)) {
+            (Some(Preview::Input(_)), _) => Some("Stop meter"),
+            (Some(Preview::Camera(_)), _) => Some("Close preview"),
+            (None, Some(Outlet::LocalInput(_))) => Some("Show level"),
+            (None, Some(Outlet::LocalCapture(_))) => Some("Preview"),
+            _ => None,
+        };
+        self.widgets.preview.set_visible(label.is_some());
+        self.widgets.preview.set_label(label.unwrap_or_default());
+        self.widgets
+            .level
+            .set_visible(matches!(state.preview, Some(Preview::Input(_))));
     }
 
     fn companion_audio(&self) -> Option<Route> {
@@ -685,7 +793,12 @@ impl App {
 
     /// A card was clicked, or something was dropped on it.
     fn choose(&self, end: End) {
-        let picked = self.state.borrow_mut().picked.take();
+        // A camera cannot be previewed and wired at the same time.
+        let (picked, preview) = {
+            let mut state = self.state.borrow_mut();
+            (state.picked.take(), state.preview.take())
+        };
+        drop(preview);
         match picked {
             None => {
                 let mut state = self.state.borrow_mut();
@@ -848,6 +961,7 @@ impl App {
 
         self.widgets.remove.set_visible(state.selected.is_some());
         self.show_settings(&state);
+        self.show_preview_controls(&state);
         let info = match (&state.selected, connection) {
             (Some(route), _) => {
                 let status = match state.snapshot.routes.iter().find(|(r, _)| r == route) {
