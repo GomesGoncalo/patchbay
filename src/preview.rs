@@ -101,9 +101,15 @@ impl Watching {
         Process::spawn(&mut command).map(Self)
     }
 
-    /// Why the window is gone, if it is.
-    pub fn ended(&self) -> Option<String> {
-        self.0.failure()
+    /// Whether the window is gone: `Ok` if it was simply closed, otherwise
+    /// what went wrong.
+    pub fn ended(&self) -> Option<Result<(), String>> {
+        let said = self.0.failure()?;
+        Some(if self.0.succeeded() {
+            Ok(())
+        } else {
+            Err(said)
+        })
     }
 }
 

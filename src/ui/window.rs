@@ -577,19 +577,18 @@ impl App {
                     self.widgets.level.set_value(level);
                     return;
                 }
-                Err(why) => why,
+                Err(why) => Err(why),
             },
             Some(Preview::Camera(watching)) => match watching.ended() {
-                // Closing the window is not worth a message.
-                Some(why) if why.starts_with("exit status: 0") => String::new(),
-                Some(why) => why,
+                Some(ended) => ended,
                 None => return,
             },
             None => return,
         };
         self.state.borrow_mut().preview = None;
-        if !ended.is_empty() {
-            self.toast(&format!("preview: {ended}"));
+        // Closing the window is not worth a message.
+        if let Err(why) = ended {
+            self.toast(&format!("preview: {why}"));
         }
         self.refresh();
     }

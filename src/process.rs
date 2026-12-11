@@ -60,6 +60,11 @@ impl Process {
         self.child.borrow_mut().stdout.take()
     }
 
+    /// Whether it has finished and reported success.
+    pub fn succeeded(&self) -> bool {
+        matches!(self.child.borrow_mut().try_wait(), Ok(Some(status)) if status.success())
+    }
+
     /// Why it stopped, if it has.
     pub fn failure(&self) -> Option<String> {
         let status = match self.child.borrow_mut().try_wait() {
@@ -121,6 +126,23 @@ mod tests {
         let process = Process::spawn_watching(&mut command, |line| line == "tick").unwrap();
         thread::sleep(Duration::from_millis(200));
         assert_eq!(wait(&process), "broken");
+    }
+
+    #[test]
+    fn success_is_judged_by_exit_status_not_by_what_was_said() {
+        let run = |script: &str| {
+            let mut command = Command::new("sh");
+            command.args(["-c", script]);
+            let process = Process::spawn(&mut command).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while process.failure().is_none() {
+                assert!(Instant::now() < deadline);
+                thread::sleep(Duration::from_millis(10));
+            }
+            process.succeeded()
+        };
+        assert!(run("echo warning >&2; exit 0"));
+        assert!(!run("exit 1"));
     }
 
     #[test]
