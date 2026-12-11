@@ -163,7 +163,8 @@ fn a_stream_fails_when_its_device_goes_away() {
         .trim_end_matches(".monitor")
         .parse()
         .unwrap();
-    let mut recorder = PulseRecorder::open(&server, &speaker.monitor).unwrap();
+    let speaker_monitor = speaker.monitor.clone();
+    let mut recorder = PulseRecorder::open(&server, &speaker_monitor).unwrap();
     let mut player = PulsePlayer::open(&server, &sink).unwrap();
     let mut chunk = vec![0; bytes_for_ms(10)];
     recorder.read(&mut chunk).unwrap();
@@ -179,5 +180,13 @@ fn a_stream_fails_when_its_device_goes_away() {
     assert!(
         fails_soon(|| player.write(&silence)),
         "kept playing on something else"
+    );
+    assert!(
+        PulseRecorder::open(&server, &speaker_monitor).is_err(),
+        "opened a different input instead"
+    );
+    assert!(
+        PulsePlayer::open(&server, &sink).is_err(),
+        "opened a different output instead"
     );
 }

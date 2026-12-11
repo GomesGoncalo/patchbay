@@ -3,7 +3,8 @@
 //! Each stream is pinned to its device. Left alone, the server moves a stream
 //! whose device disappears to another one, so a wire from an unplugged capture
 //! card would quietly carry the microphone instead. A pinned stream fails, and
-//! the wire is retried until the device is back.
+//! the wire is retried until the device is back. Opening checks that the server
+//! used the device asked for, for the same reason.
 
 use libpulse_binding::context::{self, Context};
 use libpulse_binding::def::BufferAttr;
@@ -105,7 +106,12 @@ impl Connection {
             self.wait()
                 .map_err(|e| format!("cannot open {device}: {e}"))?;
         }
-        Ok(())
+        // PipeWire hands out the default device when the one asked for is
+        // missing, instead of refusing.
+        match self.stream.get_device_name() {
+            Some(actual) if actual == device => Ok(()),
+            _ => Err(format!("{device} is not plugged in")),
+        }
     }
 
     /// Fails once the stream or its connection is gone.
