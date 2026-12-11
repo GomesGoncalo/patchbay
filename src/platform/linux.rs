@@ -55,7 +55,7 @@ impl AudioHost for Linux {
 
 impl VideoHost for Linux {
     fn video_devices() -> VideoDevices {
-        backend::list(Self::script(&backend::list_script()))
+        backend::list(Self::script(&video::list_script()))
     }
 
     fn video_encoder(

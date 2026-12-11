@@ -1,36 +1,8 @@
-//! Finding video devices, with a script that works the same on both computers.
+//! Video devices, as listed by the script in [`crate::linux::video`], which
+//! works the same on both computers.
 
 use crate::domain::{CapturePath, ScreenName, UsbDevice, VideoNode};
 use crate::linux::screen::Desktop;
-use crate::linux::udev;
-
-/// Prints `node, index, kind, mjpeg, path, usb, name` per device, tab separated.
-/// Needs [`udev::FUNCTIONS`].
-const LIST_BODY: &str = r#"
-for dir in /sys/class/video4linux/video*; do
-  [ -e "$dir" ] || continue
-  node=${dir##*/}
-  index=$(cat "$dir/index")
-  kind=capture
-  case $(readlink -f "$dir") in */devices/virtual/*) kind=loopback ;; esac
-  mjpeg=no
-  path=/dev/$node
-  usb=
-  if [ "$kind" = capture ]; then
-    if command -v v4l2-ctl >/dev/null; then
-      v4l2-ctl -d "/dev/$node" --list-formats 2>/dev/null | grep -q MJPG && mjpeg=yes
-    fi
-    usb=$(usb_device "$(readlink -f "$dir/device")")
-    path=$(stable_path "/dev/$node" v4l "$usb")
-  fi
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-    "$node" "$index" "$kind" "$mjpeg" "$path" "${usb##*/}" "$(cat "$dir/name")"
-done
-"#;
-
-pub fn list_script() -> String {
-    format!("{}{LIST_BODY}", udev::FUNCTIONS)
-}
 
 /// A camera or capture card that video can be read from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,7 +41,7 @@ pub struct VideoDevices {
     pub needs_wf_recorder: bool,
 }
 
-/// Parses the output of [`list_script`] and of the screen list, skipping lines
+/// Parses the output of [`crate::linux::video::list_script`] and of the screen list, skipping lines
 /// that make no sense.
 pub fn parse(output: &str) -> VideoDevices {
     let mut devices = VideoDevices::default();
@@ -174,15 +146,5 @@ mod tests {
     #[test]
     fn no_devices_is_fine() {
         assert_eq!(parse(""), VideoDevices::default());
-    }
-
-    #[test]
-    fn the_script_runs_on_this_machine() {
-        let output = std::process::Command::new("bash")
-            .args(["-c", &list_script()])
-            .output()
-            .unwrap();
-        assert!(output.status.success() || output.stdout.is_empty());
-        assert!(output.stderr.is_empty());
     }
 }

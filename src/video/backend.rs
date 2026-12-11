@@ -7,7 +7,6 @@ use super::devices::{self, VideoDevices};
 use super::pipeline::{self, Quality, VideoPipe};
 use crate::domain::SessionId;
 use crate::domain::{VideoSource, VideoTarget};
-use crate::linux::screen;
 use crate::linux::video::{self, Invocation};
 use crate::pipeline::{Route, Settings};
 use crate::platform::{Current, VideoHost};
@@ -23,16 +22,6 @@ pub struct Video {
     pub shell: RemoteShell,
     pub session: SessionId,
     pub remote_has_ffmpeg: bool,
-}
-
-/// Cameras and screens, found by two scripts run as one.
-pub(crate) fn list_script() -> Script {
-    let screens = screen::list();
-    Script {
-        // A subshell keeps the two from sharing variables.
-        body: format!("(\n{}\n)\n{}", devices::list_script(), screens.body),
-        args: screens.args,
-    }
 }
 
 /// A computer whose devices cannot be listed is shown as having none.
@@ -57,7 +46,7 @@ enum Place {
 
 impl Video {
     pub fn remote_devices(&self) -> VideoDevices {
-        list(self.script_there(&list_script()))
+        list(self.script_there(&video::list_script()))
     }
 
     /// The command that runs `script` on the other computer.

@@ -15,18 +15,22 @@ become "the Linux backend": it is also the protocol spoken to the other side.
 - `src/linux/` holds the Linux tools and conventions (`pactl`, udev links,
   screen recording scripts). It is compiled on every platform, because the other
   computer needs it on every platform.
-- `src/platform/` holds `Host`, the trait for what this computer does: listing
-  and opening audio devices, listing cameras, screens and serial ports, building
-  the commands that encode and decode video, bridge serial ports and share the
-  clipboard, previewing a camera, running a script, and choosing where captures
-  and sockets go. `Current` is the implementation for the target; building for a
-  system with none is a compile error saying so.
+- `src/platform/` holds what this computer does, as one trait per area:
+  `AudioHost` (listing and opening devices), `VideoHost` (cameras, screens, the
+  commands that encode and decode video, camera preview), `SerialHost`,
+  `ClipboardHost` and `SystemHost` (running a script, where captures and sockets
+  go). `Host` is all of them together, and `Current` implements it for the
+  target; building for a system with none is a compile error saying so.
 - Code that is the same on every system (`Tap`, forwarding, timestamping, the
   `Script` type, parsing of device lists, the relay between a recorder and a
   player) stays outside both.
-- Audio ends are either `Here`, opened through `Host`, or `There`, a PulseAudio
+- Audio ends are either `Here`, opened through `AudioHost`, or `There`, a PulseAudio
   server reached through SSH. Virtual microphones and speakers are only ever
-  created on the other computer, so creating them is not part of `Host`.
+  created on the other computer, so creating them is not part of `AudioHost`.
+- The scripts, their commands and the `/dev` naming rules for serial ports,
+  the clipboard, and cameras and screens live in `linux/`, with the portable
+  parsing, echo suppression and process handling left in `serial.rs`,
+  `clipboard.rs` and `video/`.
 
 ## Still Linux-specific
 
@@ -40,6 +44,11 @@ no second implementation to shape them yet:
   with mode 0700, which a Windows port would have to replace.
 - `Process` supervises children with `sh`-style semantics (process groups,
   signals), and the cleanup watchdog on the other computer is a Linux script.
+- `domain.rs` still parses camera paths with udev's link rules, and
+  `video::devices::Screen` holds a Linux `Desktop`: both describe devices the
+  other computer reports, so they are protocol, not local behaviour. A port
+  whose local devices are named differently will need these types widened.
+- The blank-picture encoder (`video::backend`) starts a plain `ffmpeg`.
 - The scripts that `platform::linux` runs here (`bash`, `python3`, `wl-paste`,
   `xclip`, `ffplay`) are its own business; another system supplies its own
   commands behind the same methods.
@@ -48,6 +57,6 @@ no second implementation to shape them yet:
 
 - A change to how this computer lists devices or saves files has one place to
   go, and the compiler checks every system implements it.
-- `Host` has one implementation, so its shape is a guess about what another
-  system needs. Expect to change it when the first port starts, for example if
+- The traits have one implementation, so their shape is a guess about what
+  another system needs. Expect to change it when the first port starts, for example if
   that system cannot produce video as a command writing MPEG-TS to a pipe.

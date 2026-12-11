@@ -7,7 +7,45 @@ use crate::remote::Script;
 use crate::video::devices::VideoDevices;
 use crate::video::pipeline::{MIRROR_FILTER, PROGRESS_ARGS, Quality, marker, output_args, strings};
 
-use super::screen;
+use super::{screen, udev};
+
+/// Prints `node, index, kind, mjpeg, path, usb, name` per device, tab separated.
+/// Needs [`udev::FUNCTIONS`].
+const LIST_BODY: &str = r#"
+for dir in /sys/class/video4linux/video*; do
+  [ -e "$dir" ] || continue
+  node=${dir##*/}
+  index=$(cat "$dir/index")
+  kind=capture
+  case $(readlink -f "$dir") in */devices/virtual/*) kind=loopback ;; esac
+  mjpeg=no
+  path=/dev/$node
+  usb=
+  if [ "$kind" = capture ]; then
+    if command -v v4l2-ctl >/dev/null; then
+      v4l2-ctl -d "/dev/$node" --list-formats 2>/dev/null | grep -q MJPG && mjpeg=yes
+    fi
+    usb=$(usb_device "$(readlink -f "$dir/device")")
+    path=$(stable_path "/dev/$node" v4l "$usb")
+  fi
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "$node" "$index" "$kind" "$mjpeg" "$path" "${usb##*/}" "$(cat "$dir/name")"
+done
+"#;
+
+fn camera_list_script() -> String {
+    format!("{}{LIST_BODY}", udev::FUNCTIONS)
+}
+
+/// Cameras and screens, found by two scripts run as one.
+pub fn list_script() -> Script {
+    let screens = screen::list();
+    Script {
+        // A subshell keeps the two from sharing variables.
+        body: format!("(\n{}\n)\n{}", camera_list_script(), screens.body),
+        args: screens.args,
+    }
+}
 
 /// What to run to produce or consume video.
 pub enum Invocation {
@@ -143,6 +181,16 @@ mod tests {
     use super::*;
 
     const SESSION: SessionId = SessionId(7);
+
+    #[test]
+    fn the_script_runs_on_this_machine() {
+        let output = std::process::Command::new("bash")
+            .args(["-c", &camera_list_script()])
+            .output()
+            .unwrap();
+        assert!(output.status.success() || output.stdout.is_empty());
+        assert!(output.stderr.is_empty());
+    }
 
     fn capture(number: u32) -> CapturePath {
         VideoNode(number).to_string().parse().unwrap()
