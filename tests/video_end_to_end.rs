@@ -8,6 +8,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use lanaudio::capture;
 use lanaudio::domain::VideoNode;
 use lanaudio::relay::Status;
 use lanaudio::server::SessionId;
@@ -80,6 +81,37 @@ fn a_hidden_source_still_sends_frames() {
     assert!(count(&frames) >= 25);
     assert_eq!(pipe.status(), Status::Running);
     let _ = std::fs::remove_file(&frames);
+}
+
+#[test]
+#[ignore = "needs ffmpeg"]
+fn a_running_wire_can_be_recorded_and_screenshotted() {
+    let dir = std::env::temp_dir().join(format!("lanaudio-capture-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (clip, picture) = (dir.join("clip.ts"), dir.join("shot.png"));
+    let pipe = VideoPipe::start(encoder(30, &["-re"]), decoder(&dir.join("frames"))).unwrap();
+    pipe.tap()
+        .record(std::fs::File::create(&clip).unwrap(), clip.clone());
+    std::thread::sleep(Duration::from_secs(4));
+    capture::save_last_frame(pipe.tap().recent(), &picture).unwrap();
+    assert_eq!(pipe.tap().stop(), Some(clip.clone()));
+    drop(pipe);
+
+    let size = |file: &Path| {
+        let probe = Command::new("ffprobe")
+            .args(["-v", "error", "-show_entries", "stream=width,height"])
+            .args(["-of", "csv=p=0"])
+            .arg(file)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&probe.stdout).into_owned()
+    };
+    assert!(size(&picture).starts_with("640,480"));
+    let mp4 = capture::to_mp4(clip.clone());
+    assert_eq!(mp4, dir.join("clip.mp4"));
+    assert!(size(&mp4).starts_with("640,480"));
+    assert!(!clip.exists());
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// Set `LANAUDIO_TEST_LOOPBACK=/dev/videoN` to an unused v4l2loopback device.

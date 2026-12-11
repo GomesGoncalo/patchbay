@@ -2,10 +2,12 @@
 //! other decodes into a virtual camera. Whichever is on the other computer runs
 //! there over SSH.
 
+use std::io;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use crate::capture::{self, Tap};
 use crate::domain::{CapturePath, VideoNode};
 use crate::process::Process;
 use crate::relay::Status;
@@ -257,6 +259,7 @@ pub struct VideoPipe {
     frames: Arc<Mutex<Frames>>,
     /// The decoder is a window, which the user may close.
     window: bool,
+    tap: Arc<Tap>,
 }
 
 impl VideoPipe {
@@ -275,13 +278,24 @@ impl VideoPipe {
         let encoded = encoder
             .take_stdout()
             .ok_or("cannot read from the video encoder")?;
-        let decoder = Process::spawn(decoder.stdin(Stdio::from(encoded)).stdout(Stdio::null()))?;
+        let (from_tap, to_decoder) = io::pipe().map_err(|e| format!("cannot make a pipe: {e}"))?;
+        // The command is dropped by the end of this function, closing its copy
+        // of the reading end.
+        let decoder = Process::spawn(decoder.stdin(from_tap).stdout(Stdio::null()))?;
+        let tap = Arc::new(Tap::default());
+        capture::forward(encoded, to_decoder, Arc::clone(&tap));
         Ok(Self {
             encoder,
             decoder,
             frames,
             window: false,
+            tap,
         })
+    }
+
+    /// Where the video passing through can be saved from.
+    pub fn tap(&self) -> &Arc<Tap> {
+        &self.tap
     }
 
     /// Says that the decoder is a window, so closing it is not a failure.

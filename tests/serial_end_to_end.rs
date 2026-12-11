@@ -10,6 +10,7 @@ use std::process::Stdio;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use lanaudio::capture::Timestamped;
 use lanaudio::relay::Status;
 use lanaudio::serial::{Baud, SerialPipe, device_command_here, virtual_port_command_here};
 use lanaudio::server::SessionId;
@@ -73,8 +74,19 @@ fn bytes_flow_both_ways_and_the_virtual_port_is_removed() {
     let at_board = read_exactly(board.stdout.take().unwrap(), message.len());
     assert_eq!(at_board, message);
 
+    let log = dir.join("board.log");
+    pipe.tap().record(
+        Timestamped::new(File::create(&log).unwrap(), || "now".into()),
+        log.clone(),
+    );
     board.stdin.as_mut().unwrap().write_all(message).unwrap();
     assert_eq!(read_exactly(open(&mirrored), message.len()), message);
+    // Only what the device said is logged, not what was sent to it.
+    assert_eq!(pipe.tap().stop(), Some(log.clone()));
+    assert_eq!(
+        std::fs::read(&log).unwrap(),
+        b"[now] hello\r\n[now] \x03\x04\x00world"
+    );
     assert_eq!(pipe.status(), Status::Running);
 
     // Unplugging the hardware ends the wire, which removes the virtual port.

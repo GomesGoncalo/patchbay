@@ -75,6 +75,14 @@ and starts your wires as soon as it opens. Because that happens without the
 usual question, it asks once when you turn it on. If logging in needs a
 password, you are still prompted for it.
 
+## Screenshots, clips and serial logs
+
+Select a running video wire and press **Screenshot**, or **Record** and later
+**Stop recording** to get an MP4. Select a serial wire and press **Log to file**
+to keep everything the device says, with the time on each line. It all goes to
+`~/Videos/lanaudio` on this computer, whichever way the wire runs. If a wire
+restarts while recording, the recording ends there and stays as a `.ts` file.
+
 ## Muting
 
 Select a wire and tick **Mute**, or **Hide picture** for video. The wire turns

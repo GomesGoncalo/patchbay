@@ -5,9 +5,11 @@ use std::fmt;
 use std::io;
 use std::process::{Command, Stdio};
 use std::str::FromStr;
+use std::sync::Arc;
 
 use thiserror::Error;
 
+use crate::capture::{self, Tap};
 use crate::pipeline::Route;
 use crate::process::Process;
 use crate::relay::Status;
@@ -242,27 +244,39 @@ pub fn remote_virtual_port(name: &str, session: SessionId) -> String {
 pub struct SerialPipe {
     device: Process,
     virtual_port: Process,
+    /// Sees what the device says.
+    tap: Arc<Tap>,
 }
 
 impl SerialPipe {
     pub fn start(mut device: Command, mut virtual_port: Command) -> Result<Self, String> {
         let pipe = || io::pipe().map_err(|e| format!("cannot make a pipe: {e}"));
-        let (from_device, device_out) = pipe()?;
+        let (from_tap, to_virtual) = pipe()?;
         let (from_virtual, virtual_out) = pipe()?;
-        let device_process =
-            Process::spawn(device.stdin(from_virtual).stdout(Stdio::from(device_out)))?;
+        let device_process = Process::spawn(device.stdin(from_virtual).stdout(Stdio::piped()))?;
+        let from_device = device_process
+            .take_stdout()
+            .ok_or("cannot read from the serial port")?;
         let virtual_process = Process::spawn(
             virtual_port
-                .stdin(from_device)
+                .stdin(from_tap)
                 .stdout(Stdio::from(virtual_out)),
         )?;
         // The commands still hold copies of the pipe ends. They are dropped
         // here, so that each process sees end of file when the other exits.
         drop((device, virtual_port));
+        let tap = Arc::new(Tap::default());
+        capture::forward(from_device, to_virtual, Arc::clone(&tap));
         Ok(Self {
             device: device_process,
             virtual_port: virtual_process,
+            tap,
         })
+    }
+
+    /// Where what the device says can be logged from.
+    pub fn tap(&self) -> &Arc<Tap> {
+        &self.tap
     }
 
     pub fn status(&self) -> Status {

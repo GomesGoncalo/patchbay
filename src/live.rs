@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::audio::{Audio, AudioRoute};
+use crate::capture::Taps;
 use crate::controller::{Connector, Inventory, Link};
 use crate::domain::SshHost;
 use crate::engine::{Backend, Engine, Running};
@@ -24,16 +25,19 @@ pub struct SshConnector {
     config_file: Option<PathBuf>,
     /// Wires that stay on this computer, which run with or without a link.
     local: Engine<Audio>,
+    /// Where each new video or serial wire is made available for saving.
+    taps: Taps,
 }
 
 impl SshConnector {
-    pub fn new(askpass: Option<PathBuf>, config_file: Option<PathBuf>) -> Self {
+    pub fn new(askpass: Option<PathBuf>, config_file: Option<PathBuf>, taps: Taps) -> Self {
         // Local wires never use the "remote" server or create anything on it.
         let audio = Audio::new(AudioServer::Local, AudioServer::Local, new_session_id());
         Self {
             askpass,
             config_file,
             local: Engine::new(audio),
+            taps,
         }
     }
 }
@@ -46,6 +50,7 @@ pub struct SshLink {
 
 /// Hands each wire to whatever can carry it.
 struct Media {
+    taps: Taps,
     audio: Audio,
     video: Video,
     serial: Serial,
@@ -85,10 +90,14 @@ impl Backend for Media {
             | Route::ReceiveNewSpeaker { .. }
             | Route::MirrorOutput { .. } => self.audio.start(route, settings).map(Carrier::Audio),
             Route::SendVideo { .. } | Route::ReceiveVideo { .. } => {
-                self.video.start(route, settings).map(Carrier::Video)
+                let pipe = self.video.start(route, settings)?;
+                self.taps.add(route, pipe.tap());
+                Ok(Carrier::Video(pipe))
             }
             Route::SendSerial { .. } | Route::ReceiveSerial { .. } => {
-                self.serial.start(route, settings.baud).map(Carrier::Serial)
+                let pipe = self.serial.start(route, settings.baud)?;
+                self.taps.add(route, pipe.tap());
+                Ok(Carrier::Serial(pipe))
             }
         }
     }
@@ -130,6 +139,7 @@ impl Connector for SshConnector {
         let remote = session.audio_server();
         server::remove_stale(&remote).map_err(|e| e.to_string())?;
         let media = Media {
+            taps: self.taps.clone(),
             audio: Audio::new(AudioServer::Local, remote, session.id()),
             video: Video {
                 shell: session.shell(),

@@ -89,7 +89,9 @@ fn native_quality_keeps_the_screens_resolution() {
     let mut decoder = Command::new("ffmpeg");
     decoder
         .args(["-loglevel", "error", "-probesize", "4096", "-f", "mpegts"])
-        .args(["-i", "-", "-c", "copy", "-f", "mpegts", "-y"])
+        .args(["-i", "-", "-c", "copy"])
+        // The decoder is killed, so nothing may be left in its buffers.
+        .args(["-flush_packets", "1", "-f", "mpegts", "-y"])
         .arg(&file);
     let pipe = VideoPipe::start(recorder(Quality::Native), decoder).unwrap();
     wait_for(&pipe, &Status::Running);

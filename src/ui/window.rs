@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use libadwaita::prelude::*;
@@ -15,6 +16,7 @@ use gtk::{cairo, gdk, gio, glib};
 use super::model::{self, End, Port, Side};
 use super::presets_menu;
 use super::wire::Curve;
+use crate::capture::{self, Tap, Taps};
 use crate::config::{self, Config};
 use crate::controller::{Command, Connection, Controller, Inventory, Snapshot};
 use crate::domain::{SshHost, VideoSource, VideoTarget};
@@ -51,6 +53,8 @@ struct State {
     preview: Option<Preview>,
     /// Set until the connection asked for on startup has been made.
     connect_when_ready: bool,
+    /// For saving what goes through running wires.
+    taps: Taps,
 }
 
 enum Preview {
@@ -81,6 +85,8 @@ struct Widgets {
     baud: gtk::DropDown,
     add_audio: gtk::Button,
     restart: gtk::Button,
+    screenshot: gtk::Button,
+    record: gtk::Button,
     level: gtk::LevelBar,
     preview: gtk::Button,
     remove: gtk::Button,
@@ -236,6 +242,12 @@ impl App {
         let restart = gtk::Button::new();
         restart.set_visible(false);
         footer.append(&restart);
+        let screenshot = gtk::Button::with_label("Screenshot");
+        screenshot.set_visible(false);
+        footer.append(&screenshot);
+        let record = gtk::Button::new();
+        record.set_visible(false);
+        footer.append(&record);
         let level = gtk::LevelBar::new();
         level.set_width_request(160);
         level.set_valign(gtk::Align::Center);
@@ -269,7 +281,10 @@ impl App {
 
         let askpass = std::env::current_exe().ok();
         let config_file = std::env::var_os("LANAUDIO_SSH_CONFIG").map(PathBuf::from);
-        let controller = Controller::spawn(move || SshConnector::new(askpass, config_file));
+        let taps = Taps::default();
+        let for_wires = taps.clone();
+        let controller =
+            Controller::spawn(move || SshConnector::new(askpass, config_file, for_wires));
         controller.send(Command::SetPipeline(config.pipeline.clone()));
 
         let connect_when_ready = config.connect_on_start && config.host.is_some();
@@ -288,6 +303,7 @@ impl App {
                 controller: Some(controller),
                 preview: None,
                 connect_when_ready,
+                taps,
             })),
             widgets: Widgets {
                 window,
@@ -311,6 +327,8 @@ impl App {
                 baud,
                 add_audio,
                 restart,
+                screenshot,
+                record,
                 level,
                 preview,
                 remove,
@@ -398,6 +416,15 @@ impl App {
                 app.send(Command::Restart(route));
             }
         });
+
+        let app = self.clone();
+        self.widgets
+            .screenshot
+            .connect_clicked(move |_| app.take_screenshot());
+        let app = self.clone();
+        self.widgets
+            .record
+            .connect_clicked(move |_| app.toggle_recording());
 
         let app = self.clone();
         self.widgets
@@ -586,6 +613,78 @@ impl App {
         self.pipeline_changed();
     }
 
+    /// The selected wire and its tap, if it is one that can be saved from.
+    fn tapped(state: &State) -> Option<(&Route, Arc<Tap>)> {
+        let route = state.selected.as_ref()?;
+        let running = state
+            .snapshot
+            .routes
+            .iter()
+            .any(|(r, status)| r == route && *status == Status::Running);
+        let tap = state.taps.get(route)?;
+        running.then_some((route, tap))
+    }
+
+    fn take_screenshot(&self) {
+        let recent = Self::tapped(&self.state.borrow()).map(|(_, tap)| tap.recent());
+        let Some(video) = recent else { return };
+        let app = self.clone();
+        // Decoding takes a moment, so do it off the window's thread.
+        glib::spawn_future_local(async move {
+            match gio::spawn_blocking(move || capture::screenshot(video)).await {
+                Ok(Ok(path)) => app.toast(&format!("Saved {}", path.display())),
+                Ok(Err(e)) => app.toast(&e),
+                Err(_) => app.toast("could not take the screenshot"),
+            }
+        });
+    }
+
+    fn toggle_recording(&self) {
+        let (video, tap) = match Self::tapped(&self.state.borrow()) {
+            Some((route, tap)) => (is_video(route), tap),
+            None => return,
+        };
+        let Some(path) = tap.stop() else {
+            let started = if video {
+                capture::record_video(&tap)
+            } else {
+                capture::record_log(&tap)
+            };
+            if let Err(e) = started {
+                self.toast(&e);
+            }
+            self.refresh();
+            return;
+        };
+        self.refresh();
+        if !video {
+            self.toast(&format!("Saved {}", path.display()));
+            return;
+        }
+        let app = self.clone();
+        glib::spawn_future_local(async move {
+            if let Ok(saved) = gio::spawn_blocking(move || capture::to_mp4(path)).await {
+                app.toast(&format!("Saved {}", saved.display()));
+            }
+        });
+    }
+
+    fn show_capture_controls(&self, state: &State) {
+        let tapped = Self::tapped(state);
+        let video = tapped.as_ref().is_some_and(|(route, _)| is_video(route));
+        self.widgets.screenshot.set_visible(video);
+        self.widgets.record.set_visible(tapped.is_some());
+        let Some((_, tap)) = tapped else { return };
+        self.widgets
+            .record
+            .set_label(match (tap.recording().is_some(), video) {
+                (true, true) => "Stop recording",
+                (true, false) => "Stop log",
+                (false, true) => "Record",
+                (false, false) => "Log to file",
+            });
+    }
+
     /// The device a preview would show: the picked card, if it is an input or
     /// camera on this computer.
     fn previewable(state: &State) -> Option<&Outlet> {
@@ -674,10 +773,7 @@ impl App {
     /// Shows the controls that apply to the selected wire.
     fn show_settings(&self, state: &State) {
         let selected = state.selected.as_ref();
-        let video = matches!(
-            selected,
-            Some(Route::SendVideo { .. } | Route::ReceiveVideo { .. })
-        );
+        let video = selected.is_some_and(is_video);
         let serial = matches!(
             selected,
             Some(Route::SendSerial { .. } | Route::ReceiveSerial { .. })
@@ -1081,6 +1177,7 @@ impl App {
             .autoconnect
             .set_visible(state.selected.is_none() && state.picked.is_none());
         self.show_settings(&state);
+        self.show_capture_controls(&state);
         self.show_preview_controls(&state);
         let info = match (&state.selected, connection) {
             (Some(route), _) => {
@@ -1097,10 +1194,14 @@ impl App {
                 if state.config.pipeline.settings(route).muted {
                     wire.push_str("  [muted]");
                 }
-                match model::virtual_port_path(route) {
-                    Some(path) => format!("{wire}  ({status})\nVirtual port: {path}"),
-                    None => format!("{wire}  ({status})"),
+                let mut info = format!("{wire}  ({status})");
+                if let Some(path) = model::virtual_port_path(route) {
+                    info = format!("{info}\nVirtual port: {path}");
                 }
+                if let Some(path) = state.taps.get(route).and_then(|tap| tap.recording()) {
+                    info = format!("{info}\n● Saving to {}", path.display());
+                }
+                info
             }
             (None, Connection::Failed(e)) => e.clone(),
             (None, Connection::Reconnecting(e)) => {
@@ -1219,6 +1320,10 @@ impl presets_menu::Window for App {
     fn report(&self, message: &str) {
         self.toast(message);
     }
+}
+
+fn is_video(route: &Route) -> bool {
+    matches!(route, Route::SendVideo { .. } | Route::ReceiveVideo { .. })
 }
 
 fn shows_in_window(route: &Route) -> bool {
