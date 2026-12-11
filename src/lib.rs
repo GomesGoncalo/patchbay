@@ -5,3 +5,4 @@ pub mod config;
 pub mod devices;
 pub mod domain;
 pub mod pipeline;
+pub mod server;
