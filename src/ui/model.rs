@@ -1,0 +1,233 @@
+//! What the pipeline editor shows, worked out without any widgets.
+
+use crate::controller::{Inventory, Snapshot};
+use crate::domain::{SinkName, SourceName};
+use crate::pipeline::{Incompatible, Inlet, Outlet, Pipeline, Route};
+
+/// Which column something is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Here,
+    There,
+}
+
+/// One end of a potential wire.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum End {
+    From(Outlet),
+    To(Inlet),
+}
+
+impl End {
+    pub fn side(&self) -> Side {
+        match self {
+            Self::From(Outlet::LocalInput(_) | Outlet::LocalCapture(_))
+            | Self::To(Inlet::LocalOutput(_) | Inlet::LocalLoopback(_)) => Side::Here,
+            Self::From(
+                Outlet::RemoteNewSpeaker | Outlet::RemoteOutput(_) | Outlet::RemoteCapture(_),
+            )
+            | Self::To(Inlet::RemoteNewMic | Inlet::RemoteLoopback(_)) => Side::There,
+        }
+    }
+}
+
+/// Joins two ends, in whichever order the user picked them.
+pub fn join(a: &End, b: &End) -> Result<Route, Incompatible> {
+    match (a, b) {
+        (End::From(from), End::To(to)) | (End::To(to), End::From(from)) => Route::connect(from, to),
+        _ => Err(Incompatible),
+    }
+}
+
+/// A card in one of the columns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Port {
+    pub end: End,
+    pub title: String,
+    pub detail: &'static str,
+}
+
+fn port(end: End, title: impl Into<String>, detail: &'static str) -> Port {
+    Port {
+        end,
+        title: title.into(),
+        detail,
+    }
+}
+
+fn input_label(inventory: &Inventory, name: &SourceName) -> String {
+    inventory
+        .inputs
+        .iter()
+        .find(|d| d.name == *name)
+        .map_or_else(|| name.to_string(), |d| d.label.clone())
+}
+
+fn output_label(inventory: &Inventory, name: &SinkName) -> String {
+    inventory
+        .outputs
+        .iter()
+        .find(|d| d.name == *name)
+        .map_or_else(|| name.to_string(), |d| d.label.clone())
+}
+
+pub fn title(end: &End, snapshot: &Snapshot) -> String {
+    match end {
+        End::From(Outlet::LocalInput(name)) => input_label(&snapshot.local, name),
+        End::From(Outlet::RemoteNewSpeaker) => "New virtual speaker".into(),
+        End::From(Outlet::RemoteOutput(name)) => output_label(&snapshot.remote, name),
+        End::From(Outlet::LocalCapture(node) | Outlet::RemoteCapture(node)) => node.to_string(),
+        End::To(Inlet::RemoteNewMic) => "New virtual microphone".into(),
+        End::To(Inlet::LocalOutput(name)) => output_label(&snapshot.local, name),
+        End::To(Inlet::LocalLoopback(node) | Inlet::RemoteLoopback(node)) => node.to_string(),
+    }
+}
+
+/// The cards of one column. Ends used by a wire are always included, so a wire
+/// to an unplugged device can still be seen and removed.
+pub fn ports(side: Side, snapshot: &Snapshot, pipeline: &Pipeline) -> Vec<Port> {
+    let mut ports: Vec<Port> = match side {
+        Side::Here => {
+            let inputs = snapshot.local.inputs.iter().map(|d| {
+                let end = End::From(Outlet::LocalInput(d.name.clone()));
+                port(end, &d.label, "input · send")
+            });
+            let outputs = snapshot.local.outputs.iter().map(|d| {
+                let end = End::To(Inlet::LocalOutput(d.name.clone()));
+                port(end, &d.label, "output · play here")
+            });
+            inputs.chain(outputs).collect()
+        }
+        Side::There => {
+            let new = [
+                (
+                    End::To(Inlet::RemoteNewMic),
+                    "appears there as a microphone",
+                ),
+                (
+                    End::From(Outlet::RemoteNewSpeaker),
+                    "appears there as a speaker",
+                ),
+            ];
+            let new = new
+                .into_iter()
+                .map(|(end, detail)| port(end.clone(), title(&end, snapshot), detail));
+            let outputs = snapshot.remote.outputs.iter().map(|d| {
+                let end = End::From(Outlet::RemoteOutput(d.name.clone()));
+                port(end, &d.label, "output · listen in")
+            });
+            new.chain(outputs).collect()
+        }
+    };
+    let used = pipeline
+        .routes()
+        .iter()
+        .flat_map(|r| [End::From(r.outlet()), End::To(r.inlet())]);
+    for end in used {
+        if end.side() == side && !ports.iter().any(|p| p.end == end) {
+            ports.push(port(end.clone(), title(&end, snapshot), "not available"));
+        }
+    }
+    ports
+}
+
+/// One line saying where a wire goes.
+pub fn describe(route: &Route, snapshot: &Snapshot) -> String {
+    format!(
+        "{} → {}",
+        title(&End::From(route.outlet()), snapshot),
+        title(&End::To(route.inlet()), snapshot)
+    )
+}
+
+/// What allowing a wire will do to the other computer, in plain words.
+pub fn consequence(route: &Route, snapshot: &Snapshot) -> String {
+    match route {
+        Route::SendInput { input } => format!(
+            "Create a microphone there that carries “{}” from this computer.",
+            input_label(&snapshot.local, input)
+        ),
+        Route::ReceiveNewSpeaker { play_on } => format!(
+            "Create a speaker there; what plays on it is heard on “{}” here.",
+            output_label(&snapshot.local, play_on)
+        ),
+        Route::MirrorOutput { remote, play_on } => format!(
+            "Listen to everything played there on “{}”, and play it on “{}” here.",
+            output_label(&snapshot.remote, remote),
+            output_label(&snapshot.local, play_on)
+        ),
+        Route::SendVideo { capture, loopback } => {
+            format!("Show {capture} from this computer on the camera {loopback} there.")
+        }
+        Route::ReceiveVideo { capture, loopback } => {
+            format!("Record the camera {capture} there and show it on {loopback} here.")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::devices::AudioInput;
+
+    fn mic() -> End {
+        End::From(Outlet::LocalInput("mic".parse().unwrap()))
+    }
+
+    fn snapshot() -> Snapshot {
+        Snapshot {
+            local: Inventory {
+                inputs: vec![AudioInput {
+                    name: "mic".parse().unwrap(),
+                    label: "Shure".into(),
+                }],
+                outputs: vec![],
+            },
+            ..Snapshot::default()
+        }
+    }
+
+    #[test]
+    fn ends_join_in_either_order() {
+        let to = End::To(Inlet::RemoteNewMic);
+        assert_eq!(join(&mic(), &to), join(&to, &mic()));
+        assert!(join(&mic(), &to).is_ok());
+    }
+
+    #[test]
+    fn two_starts_or_two_ends_do_not_join() {
+        assert_eq!(join(&mic(), &mic()), Err(Incompatible));
+        let to = End::To(Inlet::RemoteNewMic);
+        assert_eq!(join(&to, &to), Err(Incompatible));
+    }
+
+    #[test]
+    fn the_other_column_always_offers_new_virtual_devices() {
+        let ports = ports(Side::There, &Snapshot::default(), &Pipeline::default());
+        assert_eq!(ports.len(), 2);
+        assert!(ports.iter().all(|p| p.end.side() == Side::There));
+    }
+
+    #[test]
+    fn an_unplugged_device_with_a_wire_is_still_shown() {
+        let mut pipeline = Pipeline::default();
+        pipeline
+            .add(Route::SendInput {
+                input: "gone".parse().unwrap(),
+            })
+            .unwrap();
+        let ports = ports(Side::Here, &snapshot(), &pipeline);
+        assert_eq!(ports.len(), 2);
+        assert_eq!(ports[1].detail, "not available");
+    }
+
+    #[test]
+    fn descriptions_use_friendly_names() {
+        let route = join(&mic(), &End::To(Inlet::RemoteNewMic)).unwrap();
+        assert_eq!(
+            describe(&route, &snapshot()),
+            "Shure → New virtual microphone"
+        );
+        assert!(consequence(&route, &snapshot()).contains("Shure"));
+    }
+}
