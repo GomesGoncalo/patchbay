@@ -15,6 +15,7 @@ use libadwaita::{self as adw, gtk};
 use gtk::{cairo, gdk, gio, glib};
 
 use super::model::{self, Column, End, Port, Side};
+use super::notify::Watch;
 use super::presets_menu;
 use super::wire::Curve;
 use crate::capture::{self, Tap, Taps};
@@ -77,6 +78,8 @@ struct State {
     /// For saving what goes through running wires.
     taps: Taps,
     meter: Meter,
+    /// Notices what is worth a notification while the window is out of sight.
+    watch: Watch,
 }
 
 enum Preview {
@@ -269,6 +272,7 @@ impl App {
                 connect_when_ready,
                 taps,
                 meter: Meter::default(),
+                watch: Watch::default(),
             })),
             widgets: Widgets {
                 window,
@@ -508,6 +512,7 @@ impl App {
                     state.snapshot = model::with_names(snapshot.clone(), &state.prefs);
                     state.unnamed = snapshot;
                 }
+                app.notify();
                 app.pin_devices();
                 app.refresh();
                 app.connect_on_start_if_due();
@@ -569,6 +574,26 @@ impl App {
         let toast = adw::Toast::new(&glib::markup_escape_text(message));
         toast.set_timeout(8);
         self.widgets.toasts.add_toast(toast);
+    }
+
+    /// Tells the user about what went wrong or got better, if they are not
+    /// looking at the window.
+    fn notify(&self) {
+        let notices = {
+            let mut guard = self.state.borrow_mut();
+            let state = &mut *guard;
+            state.watch.update(&state.snapshot)
+        };
+        if self.widgets.window.is_active() {
+            return;
+        }
+        if let Some(application) = self.widgets.window.application() {
+            for notice in notices {
+                let message = gio::Notification::new(&notice.title);
+                message.set_body(Some(&notice.body));
+                application.send_notification(Some(&notice.key), &message);
+            }
+        }
     }
 
     pub(super) fn send(&self, command: Command) {

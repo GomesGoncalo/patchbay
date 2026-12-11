@@ -102,6 +102,13 @@ video. An audio wire says **dropping** when the network can't keep up. Select a 
 carried, how long it has been up, and any audio dropped to keep the delay down.
 It also draws the speed over the last minute as a row of bars, so a stall shows as a dip.
 
+## Notifications
+
+While the window is not in front, lanaudio sends a desktop notification when the
+connection is lost or comes back, and when a wire stops working or works again.
+A wire that keeps failing and being retried is reported once, and while the
+connection is down only the connection is reported, not every wire on it.
+
 ## Clipboard
 
 Wire **Clipboard** on one side to **Clipboard** on the other, and text copied on
