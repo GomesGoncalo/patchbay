@@ -65,6 +65,90 @@ impl Default for Volume {
     }
 }
 
+/// Audio held back before playing starts, and again after playback ran dry, so
+/// a stretch of late audio does not become a glitch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Margin(u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("margin can be at most {max} ms", max = Margin::MAX_MS)]
+pub struct MarginTooLong;
+
+impl Margin {
+    pub const MAX_MS: u32 = 500;
+
+    pub fn from_ms(ms: u32) -> Result<Self, MarginTooLong> {
+        if ms <= Self::MAX_MS {
+            Ok(Self(ms))
+        } else {
+            Err(MarginTooLong)
+        }
+    }
+
+    pub fn ms(self) -> u32 {
+        self.0
+    }
+}
+
+impl Default for Margin {
+    /// Play as soon as there is audio.
+    fn default() -> Self {
+        Self(0)
+    }
+}
+
+/// How much audio may queue behind the delay and margin before the oldest is
+/// dropped, which is also the longest stall of the player that is absorbed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Backlog(u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("backlog must be between {min} and {max} ms", min = Backlog::MIN_MS, max = Backlog::MAX_MS)]
+pub struct BacklogOutOfRange;
+
+impl Backlog {
+    pub const MIN_MS: u32 = 10;
+    pub const MAX_MS: u32 = 1_000;
+
+    pub fn from_ms(ms: u32) -> Result<Self, BacklogOutOfRange> {
+        if (Self::MIN_MS..=Self::MAX_MS).contains(&ms) {
+            Ok(Self(ms))
+        } else {
+            Err(BacklogOutOfRange)
+        }
+    }
+
+    pub fn ms(self) -> u32 {
+        self.0
+    }
+}
+
+impl Default for Backlog {
+    fn default() -> Self {
+        Self(80)
+    }
+}
+
+/// Who decides the margin of an audio wire.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BufferMode {
+    /// The margin and backlog the user set.
+    #[default]
+    Fixed,
+    /// The wire grows its margin when audio is late or dropped, and shrinks it
+    /// again while the link behaves.
+    Adaptive,
+}
+
+/// How an audio wire rides out an uneven link. The margin and backlog are kept
+/// while the wire is adaptive, so going back to fixed finds them as they were.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Buffering {
+    pub mode: BufferMode,
+    pub margin: Margin,
+    pub backlog: Backlog,
+}
+
 /// Adjustments to one wire. Each kind of wire uses the fields that apply to it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Settings {
@@ -77,6 +161,7 @@ pub struct Settings {
     pub muted: bool,
     pub volume: Volume,
     pub baud: Baud,
+    pub buffering: Buffering,
 }
 
 /// Where a wire can start.
@@ -493,6 +578,16 @@ mod tests {
         assert!(pipeline.replace(&send("a"), send("c")));
         assert_eq!(pipeline.routes(), [send("c"), send("b")]);
         assert_eq!(pipeline.settings(&send("c")), delayed);
+    }
+
+    #[test]
+    fn margin_and_backlog_are_bounded() {
+        assert!(Margin::from_ms(Margin::MAX_MS).is_ok());
+        assert_eq!(Margin::from_ms(Margin::MAX_MS + 1), Err(MarginTooLong));
+        assert!(Backlog::from_ms(Backlog::MIN_MS).is_ok());
+        assert!(Backlog::from_ms(Backlog::MAX_MS).is_ok());
+        assert_eq!(Backlog::from_ms(Backlog::MIN_MS - 1), Err(BacklogOutOfRange));
+        assert_eq!(Backlog::from_ms(Backlog::MAX_MS + 1), Err(BacklogOutOfRange));
     }
 
     #[test]

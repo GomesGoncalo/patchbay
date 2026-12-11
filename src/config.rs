@@ -8,7 +8,8 @@ use thiserror::Error;
 
 use crate::domain::{ParseError, SshHost};
 use crate::pipeline::{
-    AddError, Delay, DelayTooLong, Pipeline, Route, Settings, Volume, VolumeTooHigh,
+    AddError, Backlog, BacklogOutOfRange, BufferMode, Buffering, Delay, DelayTooLong, Margin,
+    MarginTooLong, Pipeline, Route, Settings, Volume, VolumeTooHigh,
 };
 use crate::serial::{BadBaud, BadSerialPort, Baud};
 use crate::video::pipeline::Quality;
@@ -35,6 +36,10 @@ pub enum ConfigError {
     Delay(#[from] DelayTooLong),
     #[error("config file is not valid: {0}")]
     Volume(#[from] VolumeTooHigh),
+    #[error("config file is not valid: {0}")]
+    Margin(#[from] MarginTooLong),
+    #[error("config file is not valid: {0}")]
+    Backlog(#[from] BacklogOutOfRange),
     #[error("config file is not valid: unknown video quality {0:?}")]
     Quality(String),
     #[error("config file is not valid: {0}")]
@@ -68,6 +73,12 @@ struct StoredWire {
     volume_percent: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     baud: Option<u32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    adaptive_buffer: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    margin_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    backlog_ms: Option<u32>,
 }
 
 impl StoredWire {
@@ -82,6 +93,11 @@ impl StoredWire {
             muted: settings.muted,
             volume_percent: (settings.volume != default.volume).then(|| settings.volume.percent()),
             baud: (settings.baud != default.baud).then(|| settings.baud.rate()),
+            adaptive_buffer: settings.buffering.mode == BufferMode::Adaptive,
+            margin_ms: (settings.buffering.margin != default.buffering.margin)
+                .then(|| settings.buffering.margin.ms()),
+            backlog_ms: (settings.buffering.backlog != default.buffering.backlog)
+                .then(|| settings.buffering.backlog.ms()),
         }
     }
 
@@ -103,6 +119,23 @@ impl StoredWire {
                 .transpose()?
                 .unwrap_or_default(),
             baud: self.baud.map(Baud::new).transpose()?.unwrap_or_default(),
+            buffering: Buffering {
+                mode: if self.adaptive_buffer {
+                    BufferMode::Adaptive
+                } else {
+                    BufferMode::Fixed
+                },
+                margin: self
+                    .margin_ms
+                    .map(Margin::from_ms)
+                    .transpose()?
+                    .unwrap_or_default(),
+                backlog: self
+                    .backlog_ms
+                    .map(Backlog::from_ms)
+                    .transpose()?
+                    .unwrap_or_default(),
+            },
         })
     }
 }
@@ -339,6 +372,11 @@ mod tests {
                 muted: true,
                 volume: Volume::from_percent(40).unwrap(),
                 baud: Baud::new(9600).unwrap(),
+                buffering: Buffering {
+                    mode: BufferMode::Adaptive,
+                    margin: Margin::from_ms(40).unwrap(),
+                    backlog: Backlog::from_ms(150).unwrap(),
+                },
             },
         );
         let restored = Config::from_json(&config.to_json().unwrap()).unwrap();
@@ -361,6 +399,14 @@ mod tests {
         assert!(matches!(
             Config::from_json(&wire(r#""volume_percent":151"#)),
             Err(ConfigError::Volume(_))
+        ));
+        assert!(matches!(
+            Config::from_json(&wire(r#""margin_ms":501"#)),
+            Err(ConfigError::Margin(_))
+        ));
+        assert!(matches!(
+            Config::from_json(&wire(r#""backlog_ms":0"#)),
+            Err(ConfigError::Backlog(_))
         ));
         assert!(matches!(
             Config::from_json(&wire(r#""baud":1234"#)),
