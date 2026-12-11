@@ -1,0 +1,261 @@
+//! The pipeline the user assembles: wires from an [`Outlet`] on one computer to
+//! an [`Inlet`] on the other.
+
+use thiserror::Error;
+
+use crate::domain::{SinkName, SourceName, VideoNode};
+
+/// Where a wire can start.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Outlet {
+    /// A microphone or other input on this computer.
+    LocalInput(SourceName),
+    /// A new speaker to be created on the other computer.
+    RemoteNewSpeaker,
+    /// Whatever the other computer is playing on an existing output.
+    RemoteOutput(SinkName),
+    LocalCapture(VideoNode),
+    RemoteCapture(VideoNode),
+}
+
+/// Where a wire can end.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Inlet {
+    /// A new microphone to be created on the other computer.
+    RemoteNewMic,
+    /// Speakers or headphones on this computer.
+    LocalOutput(SinkName),
+    /// A v4l2loopback camera on the other computer.
+    RemoteLoopback(VideoNode),
+    /// A v4l2loopback camera on this computer.
+    LocalLoopback(VideoNode),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    ToRemote,
+    ToLocal,
+}
+
+/// A wire that makes sense. [`Route::connect`] is the only way to join an outlet
+/// to an inlet, so a route between incompatible ends cannot exist.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Route {
+    SendInput {
+        input: SourceName,
+    },
+    ReceiveNewSpeaker {
+        play_on: SinkName,
+    },
+    MirrorOutput {
+        remote: SinkName,
+        play_on: SinkName,
+    },
+    SendVideo {
+        capture: VideoNode,
+        loopback: VideoNode,
+    },
+    ReceiveVideo {
+        capture: VideoNode,
+        loopback: VideoNode,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("those two ends cannot be connected")]
+pub struct Incompatible;
+
+impl Route {
+    pub fn connect(from: &Outlet, to: &Inlet) -> Result<Self, Incompatible> {
+        match (from, to) {
+            (Outlet::LocalInput(input), Inlet::RemoteNewMic) => Ok(Self::SendInput {
+                input: input.clone(),
+            }),
+            (Outlet::RemoteNewSpeaker, Inlet::LocalOutput(play_on)) => {
+                Ok(Self::ReceiveNewSpeaker {
+                    play_on: play_on.clone(),
+                })
+            }
+            (Outlet::RemoteOutput(remote), Inlet::LocalOutput(play_on)) => Ok(Self::MirrorOutput {
+                remote: remote.clone(),
+                play_on: play_on.clone(),
+            }),
+            (Outlet::LocalCapture(capture), Inlet::RemoteLoopback(loopback)) => {
+                Ok(Self::SendVideo {
+                    capture: *capture,
+                    loopback: *loopback,
+                })
+            }
+            (Outlet::RemoteCapture(capture), Inlet::LocalLoopback(loopback)) => {
+                Ok(Self::ReceiveVideo {
+                    capture: *capture,
+                    loopback: *loopback,
+                })
+            }
+            _ => Err(Incompatible),
+        }
+    }
+
+    pub fn outlet(&self) -> Outlet {
+        match self {
+            Self::SendInput { input } => Outlet::LocalInput(input.clone()),
+            Self::ReceiveNewSpeaker { .. } => Outlet::RemoteNewSpeaker,
+            Self::MirrorOutput { remote, .. } => Outlet::RemoteOutput(remote.clone()),
+            Self::SendVideo { capture, .. } => Outlet::LocalCapture(*capture),
+            Self::ReceiveVideo { capture, .. } => Outlet::RemoteCapture(*capture),
+        }
+    }
+
+    pub fn inlet(&self) -> Inlet {
+        match self {
+            Self::SendInput { .. } => Inlet::RemoteNewMic,
+            Self::ReceiveNewSpeaker { play_on } | Self::MirrorOutput { play_on, .. } => {
+                Inlet::LocalOutput(play_on.clone())
+            }
+            Self::SendVideo { loopback, .. } => Inlet::RemoteLoopback(*loopback),
+            Self::ReceiveVideo { loopback, .. } => Inlet::LocalLoopback(*loopback),
+        }
+    }
+
+    pub fn direction(&self) -> Direction {
+        match self {
+            Self::SendInput { .. } | Self::SendVideo { .. } => Direction::ToRemote,
+            Self::ReceiveNewSpeaker { .. }
+            | Self::MirrorOutput { .. }
+            | Self::ReceiveVideo { .. } => Direction::ToLocal,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum AddError {
+    #[error("that wire already exists")]
+    Duplicate,
+    #[error("that virtual camera is already being fed")]
+    CameraBusy,
+}
+
+/// The set of wires. Audio inlets mix, so they accept any number of wires; a
+/// video inlet accepts one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Pipeline {
+    routes: Vec<Route>,
+}
+
+impl Pipeline {
+    pub fn routes(&self) -> &[Route] {
+        &self.routes
+    }
+
+    pub fn add(&mut self, route: Route) -> Result<(), AddError> {
+        if self.routes.contains(&route) {
+            return Err(AddError::Duplicate);
+        }
+        let inlet = route.inlet();
+        let is_camera = matches!(inlet, Inlet::RemoteLoopback(_) | Inlet::LocalLoopback(_));
+        if is_camera && self.routes.iter().any(|r| r.inlet() == inlet) {
+            return Err(AddError::CameraBusy);
+        }
+        self.routes.push(route);
+        Ok(())
+    }
+
+    pub fn remove(&mut self, route: &Route) {
+        self.routes.retain(|r| r != route);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn source(name: &str) -> SourceName {
+        name.parse().unwrap()
+    }
+
+    fn sink(name: &str) -> SinkName {
+        name.parse().unwrap()
+    }
+
+    fn outlets() -> Vec<Outlet> {
+        vec![
+            Outlet::LocalInput(source("mic")),
+            Outlet::RemoteNewSpeaker,
+            Outlet::RemoteOutput(sink("remote-speakers")),
+            Outlet::LocalCapture(VideoNode(0)),
+            Outlet::RemoteCapture(VideoNode(1)),
+        ]
+    }
+
+    fn inlets() -> Vec<Inlet> {
+        vec![
+            Inlet::RemoteNewMic,
+            Inlet::LocalOutput(sink("headphones")),
+            Inlet::RemoteLoopback(VideoNode(2)),
+            Inlet::LocalLoopback(VideoNode(3)),
+        ]
+    }
+
+    #[test]
+    fn only_the_five_sensible_pairs_connect() {
+        let connected = outlets()
+            .iter()
+            .flat_map(|o| inlets().into_iter().map(move |i| Route::connect(o, &i)))
+            .filter(Result::is_ok)
+            .count();
+        assert_eq!(connected, 5);
+    }
+
+    #[test]
+    fn route_remembers_its_ends() {
+        for from in outlets() {
+            for to in inlets() {
+                if let Ok(route) = Route::connect(&from, &to) {
+                    assert_eq!(route.outlet(), from);
+                    assert_eq!(route.inlet(), to);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn direction_follows_the_inlet() {
+        let send = Route::SendInput {
+            input: source("mic"),
+        };
+        let receive = Route::ReceiveNewSpeaker {
+            play_on: sink("headphones"),
+        };
+        assert_eq!(send.direction(), Direction::ToRemote);
+        assert_eq!(receive.direction(), Direction::ToLocal);
+    }
+
+    #[test]
+    fn pipeline_rejects_duplicates() {
+        let mut pipeline = Pipeline::default();
+        let route = Route::SendInput {
+            input: source("mic"),
+        };
+        assert_eq!(pipeline.add(route.clone()), Ok(()));
+        assert_eq!(pipeline.add(route), Err(AddError::Duplicate));
+    }
+
+    #[test]
+    fn audio_inlets_mix_but_cameras_take_one_feed() {
+        let mut pipeline = Pipeline::default();
+        for input in ["a", "b"] {
+            let route = Route::SendInput {
+                input: source(input),
+            };
+            assert_eq!(pipeline.add(route), Ok(()));
+        }
+        let video = |capture| Route::SendVideo {
+            capture: VideoNode(capture),
+            loopback: VideoNode(9),
+        };
+        assert_eq!(pipeline.add(video(0)), Ok(()));
+        assert_eq!(pipeline.add(video(2)), Err(AddError::CameraBusy));
+        pipeline.remove(&video(0));
+        assert_eq!(pipeline.add(video(2)), Ok(()));
+    }
+}
