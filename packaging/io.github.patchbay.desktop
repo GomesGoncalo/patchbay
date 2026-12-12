@@ -5,4 +5,5 @@ Comment=Pipe audio, video and serial ports to another computer over SSH
 Exec=patchbay
 Icon=audio-card
 Terminal=false
-Categories=AudioVideo;Audio;Network;
+Categories=AudioVideo;Audio;
+StartupNotify=true

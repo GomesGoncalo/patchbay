@@ -6,4 +6,4 @@ mod presets_menu;
 mod window;
 pub mod wire;
 
-pub use window::run;
+pub use window::{APP_ID, run};

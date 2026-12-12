@@ -114,11 +114,12 @@ struct App {
     widgets: Widgets,
 }
 
+/// Also names the desktop file in `packaging/`.
+pub const APP_ID: &str = "io.github.patchbay";
+
 pub fn run() -> ExitCode {
     log::start();
-    let app = adw::Application::builder()
-        .application_id("io.github.patchbay")
-        .build();
+    let app = adw::Application::builder().application_id(APP_ID).build();
     app.connect_activate(|app| match app.active_window() {
         Some(window) => window.present(),
         None => App::build(app),
