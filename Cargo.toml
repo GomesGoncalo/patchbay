@@ -3,6 +3,9 @@ name = "patchbay"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
+authors = ["Gonçalo Gomes"]
+description = "Pipe audio, video and serial ports to another computer over SSH"
+repository = "https://github.com/GomesGoncalo/patchbay"
 
 [dependencies]
 gtk4 = { version = "0.11.5", features = ["v4_16"] }
@@ -18,3 +21,18 @@ unsafe_code = "forbid"
 [lints.clippy]
 unwrap_used = "deny"
 expect_used = "deny"
+
+# The Ubuntu package, built by packaging/deb/build.sh.
+[package.metadata.deb]
+maintainer = "Gonçalo Gomes <gomesgoncalo@users.noreply.github.com>"
+section = "sound"
+depends = "$auto, bash, openssh-client, pulseaudio-utils, pipewire-pulse | pulseaudio"
+recommends = "ffmpeg, python3"
+suggests = "v4l2loopback-dkms, wl-clipboard | xclip"
+assets = [
+    ["target/release/patchbay", "usr/bin/", "755"],
+    ["packaging/io.github.patchbay.desktop", "usr/share/applications/", "644"],
+    ["README.md", "usr/share/doc/patchbay/", "644"],
+    ["LICENSE-MIT", "usr/share/doc/patchbay/", "644"],
+    ["LICENSE-APACHE", "usr/share/doc/patchbay/", "644"],
+]

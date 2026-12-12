@@ -23,17 +23,37 @@ switched to a fixed margin ([full quality](docs/media/adaptive-buffer.webm)):
 
 ![An adaptive buffer growing, then a fixed one](docs/media/adaptive-buffer.gif)
 
-## Run
+## Install
+
+Either package puts patchbay in your application launcher.
+
+**Ubuntu 24.04 or newer.** Building needs only Docker; the package is written
+to `dist/`:
+
+```bash
+packaging/deb/build.sh
+sudo apt install ./dist/patchbay_*.deb
+```
+
+**Arch Linux**, building the checkout you are in:
+
+```bash
+cd packaging/arch && makepkg -si
+```
+
+To remove it: `sudo apt remove patchbay` or `sudo pacman -R patchbay`.
+
+If you added the launcher entry by hand before these packages existed, delete
+that copy or patchbay is listed twice:
+
+```bash
+rm ~/.local/share/applications/patchbay.desktop
+```
+
+## Run from source
 
 ```bash
 cargo run --release
-```
-
-To add it to your application launcher:
-
-```bash
-cargo install --path .
-install -Dm644 patchbay.desktop ~/.local/share/applications/patchbay.desktop
 ```
 
 ## Use

@@ -1,0 +1,6 @@
+.git
+.claude
+target
+dist
+packaging/arch/pkg
+packaging/arch/src

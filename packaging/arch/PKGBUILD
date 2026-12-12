@@ -1,0 +1,39 @@
+# Maintainer: Gonçalo Gomes <gomesgoncalo@users.noreply.github.com>
+# Builds the checkout this file is in. In this directory: makepkg -si
+pkgname=patchbay
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Pipe audio, video and serial ports to another computer over SSH'
+arch=('x86_64' 'aarch64')
+url='https://github.com/GomesGoncalo/patchbay'
+license=('MIT OR Apache-2.0')
+depends=('bash' 'gtk4' 'libadwaita' 'libpulse' 'openssh')
+makedepends=('cargo')
+optdepends=('pipewire-pulse: audio server'
+            'ffmpeg: video wires, screenshots and clips'
+            'python: serial port wires'
+            'v4l2loopback-dkms: receive video as a virtual camera'
+            'wl-clipboard: clipboard wires on Wayland'
+            'xclip: clipboard wires on X11')
+
+pkgver() {
+  sed -n 's/^version = "\(.*\)"/\1/p' "$startdir/../../Cargo.toml"
+}
+
+build() {
+  cd "$startdir/../.."
+  CARGO_TARGET_DIR="$srcdir/target" cargo build --release --locked
+}
+
+check() {
+  cd "$startdir/../.."
+  CARGO_TARGET_DIR="$srcdir/target" cargo test --release --locked
+}
+
+package() {
+  cd "$startdir/../.."
+  install -Dm755 "$srcdir/target/release/patchbay" -t "$pkgdir/usr/bin"
+  install -Dm644 packaging/io.github.patchbay.desktop -t "$pkgdir/usr/share/applications"
+  install -Dm644 README.md -t "$pkgdir/usr/share/doc/patchbay"
+  install -Dm644 LICENSE-MIT LICENSE-APACHE -t "$pkgdir/usr/share/licenses/patchbay"
+}
