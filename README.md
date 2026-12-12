@@ -256,8 +256,8 @@ the parts, the connection steps, retries and cleanup, start with
 [docs/architecture.md](docs/architecture.md).
 
 - **Audio:** the other computer's PulseAudio socket is forwarded here, and
-  patchbay talks to it like any local client. Each wire keeps at most about
-  80 ms queued and drops the oldest audio after a stall.
+  patchbay talks to it like any local client. Each wire has its own buffer,
+  fixed or adaptive, and drops the oldest audio after a stall.
 - **Video:** `ffmpeg` encodes low latency H.264 on one side and decodes into the
   virtual camera on the other.
 - **Serial:** a short script on each side joins the real port to a
