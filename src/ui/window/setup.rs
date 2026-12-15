@@ -145,6 +145,8 @@ impl App {
             {
                 let mut state = app.state.borrow_mut();
                 state.config.pipeline = loaded.pipeline.clone();
+                state.config.virtuals = loaded.virtuals.clone();
+                state.snapshot = state.named_snapshot();
                 state.selected = None;
                 state.picked = None;
                 if !connected && let Some(host) = &loaded.host {

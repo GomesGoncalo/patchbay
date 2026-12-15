@@ -24,6 +24,7 @@ flowchart LR
     subgraph routes["Routes"]
         Monitor
         SendInput
+        FeedMic
         ReceiveNewSpeaker
         MirrorOutput
         SendVideo
@@ -35,6 +36,7 @@ flowchart LR
     subgraph inlets["Inlets"]
         LocalOutput
         RemoteNewMic
+        RemoteMic
         RemoteView
         LocalView
         RemoteNewSerial
@@ -44,6 +46,7 @@ flowchart LR
 
     LocalInput --> Monitor --> LocalOutput
     LocalInput --> SendInput --> RemoteNewMic
+    LocalInput --> FeedMic --> RemoteMic
     RemoteNewSpeaker --> ReceiveNewSpeaker --> LocalOutput
     RemoteOutput --> MirrorOutput --> LocalOutput
     LocalVideo --> SendVideo --> RemoteView
@@ -97,3 +100,26 @@ again (`-00` to `-01`) or picks another profile (`mono-fallback` to
 `analog-stereo`). When a wire's device is not listed and exactly one listed
 device has the same USB name apart from those two parts, the wire is moved to it
 (`model::pinned`), so the wire does not stay red next to a second, unwired card.
+
+## Virtual speakers and microphones
+
+`SendInput` and `ReceiveNewSpeaker` each make their own virtual device on the
+other computer and remove it with the wire. The user can also make virtual
+speakers and microphones of their own, on either computer, which any number of
+wires share:
+
+- They are saved in the config (`virtuals`, with the wires, so presets carry
+  them) and shown as cards from the moment they are made. They are named and
+  deleted like other cards; a device with wires cannot be deleted.
+- The sound server only has one while a wire uses it. `virtuals::Shared` makes
+  it for the first wire (a `Lease`) and removes it when the last wire's lease is
+  dropped. One registry serves this computer; the connection has one for the
+  other computer.
+- Wires know them by name only: `patchbay_v<n>_speaker` (and its `.monitor`),
+  or `patchbay_v<n>_feed` and `patchbay_v<n>_mic`. So they are ordinary
+  `Monitor`, `ReceiveNewSpeaker` and `MirrorOutput` wires, plus `FeedMic` for
+  feeding one of the other computer's microphones. `ui::model::with_virtuals`
+  adds them to the listing of devices.
+- A virtual speaker cannot be wired into itself.
+- On the other computer they carry the session's tag in their module arguments,
+  so the watchdog removes them if the connection dies.

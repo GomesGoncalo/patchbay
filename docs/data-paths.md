@@ -36,6 +36,9 @@ computer first, and it is removed when the wire stops. When a wire fails because
 the *real* device at the far end went away, the virtual device is kept, silent,
 so a meeting program does not switch to a different microphone.
 
+Virtual devices the user made are shared by their wires and last as long as the
+last of them; see [Wires](wires.md#virtual-speakers-and-microphones).
+
 ## Video
 
 Two `ffmpeg` processes joined by a pipe. Whichever one belongs on the other

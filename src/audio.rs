@@ -1,7 +1,8 @@
 //! Brings audio wires to life: creates the virtual device a wire needs on the
 //! other computer and relays sound through it.
 
-use crate::domain::SessionId;
+use crate::devices::Virtual;
+use crate::domain::{ParseError, SessionId};
 use crate::domain::{SinkName, SourceName};
 use crate::engine::Running;
 use crate::linux::pactl::{self, AudioServer, Label, VirtualMic, VirtualSpeaker};
@@ -10,6 +11,13 @@ use crate::platform::{AudioHost, Current};
 use crate::pulse::{PulsePlayer, PulseRecorder};
 use crate::relay::{Player, Recorder, Relay, Stage, Status, Timing};
 use crate::stats::Counters;
+use crate::virtuals::Shared;
+
+/// The virtual devices of this computer, shared by all its wires.
+pub type LocalVirtuals = Shared<<Current as AudioHost>::Virtual>;
+
+/// What keeps a virtual device, here or there, for as long as a wire uses it.
+type Held = Box<dyn Send>;
 
 enum Created {
     Mic(VirtualMic),
@@ -121,6 +129,9 @@ pub struct AudioRoute {
     relay: Relay,
     remote: Option<AudioServer>,
     created: Created,
+    /// Keeps the virtual devices here that the wire uses. Dropped after the
+    /// relay has stopped, so nothing is removed from under it.
+    _leases: Vec<Held>,
 }
 
 impl Running for AudioRoute {
@@ -178,15 +189,67 @@ pub struct Audio {
     remote: Option<AudioServer>,
     pub session: SessionId,
     next_index: u32,
+    here: LocalVirtuals,
+    /// The other computer's, made on its own server.
+    there: Option<Shared<pactl::OnServer>>,
+}
+
+/// What an input here is called, whether it is real or one of ours.
+fn input_label(name: &SourceName) -> Result<String, String> {
+    if let Some(device) = Virtual::of_source(name) {
+        return Ok(device.label());
+    }
+    Current::audio_inputs()?
+        .into_iter()
+        .find(|device| device.name == *name)
+        .map(|device| device.label)
+        .ok_or_else(|| format!("{name} is not plugged in"))
+}
+
+fn output_label(name: &SinkName) -> Result<String, String> {
+    if let Some(device) = Virtual::of_sink(name) {
+        return Ok(device.label());
+    }
+    Current::audio_outputs()?
+        .into_iter()
+        .find(|device| device.name == *name)
+        .map(|device| device.label)
+        .ok_or_else(|| format!("{name} is not plugged in"))
 }
 
 impl Audio {
-    pub fn new(remote: Option<AudioServer>, session: SessionId) -> Self {
+    pub fn new(remote: Option<AudioServer>, session: SessionId, here: LocalVirtuals) -> Self {
+        let there = remote.clone().map(|server| {
+            Shared::new(move |which| {
+                pactl::create_on(&server, which, Some(session)).map_err(|e| e.to_string())
+            })
+        });
         Self {
             remote,
             session,
             next_index: 0,
+            here,
+            there,
         }
+    }
+
+    /// Makes the virtual device that `device` is, if it is one of ours, and
+    /// keeps it until what is returned is dropped.
+    fn hold_here(&self, device: Option<Virtual>) -> Result<Vec<Held>, String> {
+        device
+            .map(|which| self.here.lease(which).map(|lease| Box::new(lease) as Held))
+            .into_iter()
+            .collect()
+    }
+
+    /// The same on the other computer, where every device has to be one of ours.
+    fn hold_there(&self, device: Option<Virtual>, name: &str) -> Result<Held, String> {
+        let which = device.ok_or_else(|| format!("{name} is not a virtual device"))?;
+        let there = self
+            .there
+            .as_ref()
+            .ok_or_else(|| "not connected to the other computer".to_owned())?;
+        Ok(Box::new(there.lease(which)?))
     }
 
     fn index(&mut self) -> u32 {
@@ -202,6 +265,30 @@ impl Audio {
 
     /// Fails for video routes, which this does not handle.
     pub fn start(&mut self, route: &Route, settings: Settings) -> Result<AudioRoute, String> {
+        let mut leases = Vec::new();
+        match route {
+            Route::Monitor { input, play_on } => {
+                leases.extend(self.hold_here(Virtual::of_source(input))?);
+                leases.extend(self.hold_here(Virtual::of_sink(play_on))?);
+            }
+            Route::SendInput { input } => {
+                leases.extend(self.hold_here(Virtual::of_source(input))?);
+            }
+            Route::FeedMic { input, mic } => {
+                leases.extend(self.hold_here(Virtual::of_source(input))?);
+                leases.push(self.hold_there(Virtual::of_sink(mic), mic.as_str())?);
+            }
+            Route::ReceiveNewSpeaker { play_on } => {
+                leases.extend(self.hold_here(Virtual::of_sink(play_on))?);
+            }
+            Route::MirrorOutput { remote, play_on } => {
+                if let Some(device) = Virtual::of_sink(remote) {
+                    leases.push(self.hold_there(Some(device), remote.as_str())?);
+                }
+                leases.extend(self.hold_here(Virtual::of_sink(play_on))?);
+            }
+            _ => {}
+        }
         let (ends, created) = match route {
             Route::Monitor { input, play_on } => {
                 let ends = Ends {
@@ -212,11 +299,7 @@ impl Audio {
             }
             Route::SendInput { input } => {
                 let remote = self.remote()?.clone();
-                let label = Current::audio_inputs()?
-                    .into_iter()
-                    .find(|device| device.name == *input)
-                    .ok_or_else(|| format!("{input} is not plugged in"))?
-                    .label;
+                let label = input_label(input)?;
                 let index = self.index();
                 let mic = pactl::create_mic(&remote, self.session, index, &Label::new(&label))
                     .map_err(|e| e.to_string())?;
@@ -226,13 +309,16 @@ impl Audio {
                 };
                 (ends, Created::Mic(mic))
             }
+            Route::FeedMic { input, mic } => {
+                let ends = Ends {
+                    from: End::Here(input.clone()),
+                    into: End::There(self.remote()?.clone(), mic.clone()),
+                };
+                (ends, Created::Nothing)
+            }
             Route::ReceiveNewSpeaker { play_on } => {
                 let remote = self.remote()?.clone();
-                let label = Current::audio_outputs()?
-                    .into_iter()
-                    .find(|device| device.name == *play_on)
-                    .ok_or_else(|| format!("{play_on} is not plugged in"))?
-                    .label;
+                let label = output_label(play_on)?;
                 let index = self.index();
                 let speaker =
                     pactl::create_speaker(&remote, self.session, index, &Label::new(&label))
@@ -245,12 +331,21 @@ impl Audio {
             }
             Route::MirrorOutput { remote, play_on } => {
                 let server = self.remote()?.clone();
-                let monitor = pactl::list_outputs(&server)
-                    .map_err(|e| e.to_string())?
-                    .into_iter()
-                    .find(|device| device.name == *remote)
-                    .ok_or_else(|| format!("{remote} is not there any more"))?
-                    .monitor;
+                // One of ours is not in the listing, which leaves those out.
+                let monitor = match Virtual::of_sink(remote) {
+                    Some(device) => device
+                        .source_name()
+                        .parse()
+                        .map_err(|e: ParseError| e.to_string())?,
+                    None => {
+                        pactl::list_outputs(&server)
+                            .map_err(|e| e.to_string())?
+                            .into_iter()
+                            .find(|device| device.name == *remote)
+                            .ok_or_else(|| format!("{remote} is not there any more"))?
+                            .monitor
+                    }
+                };
                 let ends = Ends {
                     from: End::There(server, monitor),
                     into: End::Here(play_on.clone()),
@@ -270,6 +365,7 @@ impl Audio {
             ends,
             remote: self.remote.clone(),
             created,
+            _leases: leases,
         })
     }
 }
@@ -283,7 +379,8 @@ mod tests {
         let route = Route::ReceiveNewSpeaker {
             play_on: "speaker".parse().unwrap(),
         };
-        let started = Audio::new(None, SessionId(1)).start(&route, Settings::default());
+        let virtuals = Shared::new(|_| Err("no sound server".to_owned()));
+        let started = Audio::new(None, SessionId(1), virtuals).start(&route, Settings::default());
         assert_eq!(
             started.err().as_deref(),
             Some("not connected to the other computer")

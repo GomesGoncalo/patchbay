@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use crate::audio::{Audio, AudioRoute};
+use crate::audio::{Audio, AudioRoute, LocalVirtuals};
 use crate::capture::Taps;
 use crate::clipboard::ClipboardPipe;
 use crate::controller::{Connector, Inventory, Link, Scan};
@@ -23,6 +23,7 @@ use crate::stats::Counters;
 use crate::video::backend::Video;
 use crate::video::devices::VideoDevices;
 use crate::video::pipeline::VideoPipe;
+use crate::virtuals::Shared;
 
 pub struct SshConnector {
     /// Program `ssh` runs when it needs a password.
@@ -31,6 +32,9 @@ pub struct SshConnector {
     config_file: Option<PathBuf>,
     /// Wires that stay on this computer, which run with or without a link.
     local: Engine<Audio>,
+    /// This computer's virtual devices, which wires through the link share with
+    /// the ones above.
+    virtuals: LocalVirtuals,
     /// Where each new video or serial wire is made available for saving.
     taps: Taps,
 }
@@ -38,11 +42,13 @@ pub struct SshConnector {
 impl SshConnector {
     pub fn new(askpass: Option<PathBuf>, config_file: Option<PathBuf>, taps: Taps) -> Self {
         // Local wires never use the "remote" server or create anything on it.
-        let audio = Audio::new(None, new_session_id());
+        let virtuals = Shared::new(Current::create_virtual);
+        let audio = Audio::new(None, new_session_id(), virtuals.clone());
         Self {
             askpass,
             config_file,
             local: Engine::new(audio),
+            virtuals,
             taps,
         }
     }
@@ -125,6 +131,7 @@ impl Backend for Media {
         match route {
             Route::Monitor { .. }
             | Route::SendInput { .. }
+            | Route::FeedMic { .. }
             | Route::ReceiveNewSpeaker { .. }
             | Route::MirrorOutput { .. } => self.audio.start(route, settings).map(Carrier::Audio),
             Route::SendVideo { .. } | Route::ReceiveVideo { .. } => {
@@ -167,6 +174,7 @@ fn inventory(
     Inventory {
         inputs: audio.0.unwrap_or_default(),
         outputs: audio.1.unwrap_or_default(),
+        microphones: Vec::new(),
         video,
         serial,
     }
@@ -204,7 +212,7 @@ impl Connector for SshConnector {
         pactl::remove_stale(&remote).map_err(|e| e.to_string())?;
         let media = Media {
             taps: self.taps.clone(),
-            audio: Audio::new(Some(remote.clone()), session.id()),
+            audio: Audio::new(Some(remote.clone()), session.id(), self.virtuals.clone()),
             video: Video {
                 shell: session.shell(),
                 session: session.id(),

@@ -5,15 +5,22 @@
 
 use std::time::{Duration, Instant};
 
-use patchbay::audio::Audio;
+use patchbay::audio::{Audio, LocalVirtuals};
 use patchbay::buffer::bytes_for_ms;
+use patchbay::devices::{Virtual, VirtualKind};
 use patchbay::domain::SessionId;
 use patchbay::engine::Engine;
 use patchbay::linux::pactl::{self, AudioServer, Label, Pactl};
 use patchbay::pipeline::{Pipeline, Route};
+use patchbay::platform::{AudioHost, Current};
 use patchbay::preview::Listening;
 use patchbay::pulse::{PulsePlayer, PulseRecorder};
 use patchbay::relay::{Player, Recorder, Relay, Status, Timing};
+use patchbay::virtuals::Shared;
+
+fn virtuals() -> LocalVirtuals {
+    Shared::new(Current::create_virtual)
+}
 
 /// A square wave, loud enough to tell apart from silence.
 fn tone() -> Vec<u8> {
@@ -98,7 +105,7 @@ fn every_kind_of_audio_wire_runs_and_cleans_up() {
         pipeline.add(route).unwrap();
     }
 
-    let mut engine = Engine::new(Audio::new(Some(local.clone()), session));
+    let mut engine = Engine::new(Audio::new(Some(local.clone()), session, virtuals()));
     engine.apply(&pipeline);
     std::thread::sleep(Duration::from_secs(1));
     let statuses = engine.statuses();
@@ -238,7 +245,7 @@ fn a_virtual_mic_stays_while_its_input_is_unplugged() {
             input: name.parse().unwrap(),
         })
         .unwrap();
-    let mut engine = Engine::new(Audio::new(Some(server.clone()), session));
+    let mut engine = Engine::new(Audio::new(Some(server.clone()), session, virtuals()));
     engine.apply(&pipeline);
     wait_for_status(&engine, |s| *s == Status::Running);
     let created = modules_tagged(&server, &session.tag());
@@ -267,4 +274,41 @@ fn a_virtual_mic_stays_while_its_input_is_unplugged() {
     assert_eq!(created.len(), 2);
     assert_eq!(while_unplugged, created);
     assert_eq!(after, created);
+}
+
+/// Wires share a virtual speaker, which exists only while one of them does.
+#[test]
+#[ignore = "needs an audio server with an output"]
+fn a_virtual_speaker_is_shared_and_goes_with_its_last_wire() {
+    let server = AudioServer::Local;
+    let session = SessionId(std::process::id().wrapping_add(6));
+    let speaker = Virtual {
+        id: 9_000_000 + std::process::id() % 1000,
+        kind: VirtualKind::Speaker,
+    };
+    let output = pactl::list_outputs(&server).unwrap().remove(0).name;
+    let into = Route::ReceiveNewSpeaker {
+        play_on: speaker.sink_name().parse().unwrap(),
+    };
+    let on = Route::Monitor {
+        input: speaker.source_name().parse().unwrap(),
+        play_on: output,
+    };
+    let count = || modules_tagged(&server, &speaker.sink_name()).len();
+    assert_eq!(count(), 0);
+
+    let mut engine = Engine::new(Audio::new(Some(server.clone()), session, virtuals()));
+    let mut pipeline = Pipeline::default();
+    pipeline.add(into.clone()).unwrap();
+    pipeline.add(on.clone()).unwrap();
+    engine.apply(&pipeline);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(count(), 1, "made once for both wires");
+
+    pipeline.remove(&into);
+    engine.apply(&pipeline);
+    assert_eq!(count(), 1, "still used by the other wire");
+
+    drop(engine);
+    assert_eq!(count(), 0, "gone with its last wire");
 }

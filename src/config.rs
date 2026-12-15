@@ -6,6 +6,7 @@ use std::{env, fs, io};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::devices::{DuplicateVirtual, Place, Virtual, VirtualKind, Virtuals};
 use crate::domain::{ParseError, SshHost};
 use crate::pipeline::{
     AddError, Backlog, BacklogOutOfRange, BufferMode, Buffering, Delay, DelayTooLong, Margin,
@@ -18,6 +19,8 @@ use crate::video::pipeline::Quality;
 pub struct Config {
     pub host: Option<SshHost>,
     pub pipeline: Pipeline,
+    /// The virtual speakers and microphones the user made.
+    pub virtuals: Virtuals,
     /// Connect and start the wires as soon as the app opens, without asking.
     pub connect_on_start: bool,
 }
@@ -32,6 +35,8 @@ pub enum ConfigError {
     Value(#[from] ParseError),
     #[error("config file is not valid: {0}")]
     Wire(#[from] AddError),
+    #[error("config file is not valid: {0}")]
+    Virtual(#[from] DuplicateVirtual),
     #[error("config file is not valid: {0}")]
     Delay(#[from] DelayTooLong),
     #[error("config file is not valid: {0}")]
@@ -55,6 +60,50 @@ struct Stored {
     connect_on_start: bool,
     #[serde(default)]
     routes: Vec<StoredWire>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    virtuals: Vec<StoredVirtual>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+enum StoredPlace {
+    Here,
+    There,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+enum StoredKind {
+    Speaker,
+    Microphone,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredVirtual {
+    place: StoredPlace,
+    kind: StoredKind,
+    id: u32,
+}
+
+impl StoredVirtual {
+    fn list(virtuals: &Virtuals) -> Vec<Self> {
+        [
+            (Place::Here, StoredPlace::Here),
+            (Place::There, StoredPlace::There),
+        ]
+        .into_iter()
+        .flat_map(|(place, stored)| {
+            virtuals.on(place).iter().map(move |d| Self {
+                place: stored,
+                kind: match d.kind {
+                    VirtualKind::Speaker => StoredKind::Speaker,
+                    VirtualKind::Microphone => StoredKind::Microphone,
+                },
+                id: d.id,
+            })
+        })
+        .collect()
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -145,6 +194,7 @@ impl StoredWire {
 enum StoredRoute {
     Monitor { input: String, play_on: String },
     SendInput { input: String },
+    FeedMic { input: String, mic: String },
     ReceiveNewSpeaker { play_on: String },
     MirrorOutput { remote: String, play_on: String },
     SendVideo { capture: String, loopback: String },
@@ -163,6 +213,10 @@ impl From<&Route> for StoredRoute {
             },
             Route::SendInput { input } => Self::SendInput {
                 input: input.to_string(),
+            },
+            Route::FeedMic { input, mic } => Self::FeedMic {
+                input: input.to_string(),
+                mic: mic.to_string(),
             },
             Route::ReceiveNewSpeaker { play_on } => Self::ReceiveNewSpeaker {
                 play_on: play_on.to_string(),
@@ -202,6 +256,10 @@ impl TryFrom<StoredRoute> for Route {
             StoredRoute::SendInput { input } => Self::SendInput {
                 input: input.parse()?,
             },
+            StoredRoute::FeedMic { input, mic } => Self::FeedMic {
+                input: input.parse()?,
+                mic: mic.parse()?,
+            },
             StoredRoute::ReceiveNewSpeaker { play_on } => Self::ReceiveNewSpeaker {
                 play_on: play_on.parse()?,
             },
@@ -239,9 +297,22 @@ impl Config {
             pipeline.add(route.clone())?;
             pipeline.set_settings(&route, settings);
         }
+        let mut virtuals = Virtuals::default();
+        for d in stored.virtuals {
+            let place = match d.place {
+                StoredPlace::Here => Place::Here,
+                StoredPlace::There => Place::There,
+            };
+            let kind = match d.kind {
+                StoredKind::Speaker => VirtualKind::Speaker,
+                StoredKind::Microphone => VirtualKind::Microphone,
+            };
+            virtuals.insert(place, Virtual { id: d.id, kind })?;
+        }
         Ok(Self {
             host,
             pipeline,
+            virtuals,
             connect_on_start: stored.connect_on_start,
         })
     }
@@ -256,6 +327,7 @@ impl Config {
                 .iter()
                 .map(|route| StoredWire::new(route, self.pipeline.settings(route)))
                 .collect(),
+            virtuals: StoredVirtual::list(&self.virtuals),
         };
         Ok(serde_json::to_string_pretty(&stored)?)
     }
@@ -305,6 +377,10 @@ mod tests {
             Route::SendInput {
                 input: "mic".parse().unwrap(),
             },
+            Route::FeedMic {
+                input: "mic".parse().unwrap(),
+                mic: "patchbay_v2_feed".parse().unwrap(),
+            },
             Route::ReceiveNewSpeaker {
                 play_on: "hp".parse().unwrap(),
             },
@@ -330,11 +406,32 @@ mod tests {
         ] {
             pipeline.add(route).unwrap();
         }
+        let mut virtuals = Virtuals::default();
+        virtuals.add(Place::Here, VirtualKind::Speaker);
+        virtuals.add(Place::There, VirtualKind::Microphone);
         Config {
             host: Some("work-laptop".parse().unwrap()),
             pipeline,
+            virtuals,
             connect_on_start: false,
         }
+    }
+
+    #[test]
+    fn a_device_listed_twice_is_rejected() {
+        let twice = r#"{"host":null,"virtuals":[
+            {"place":"here","kind":"speaker","id":1},
+            {"place":"there","kind":"microphone","id":1}]}"#;
+        assert!(matches!(
+            Config::from_json(twice),
+            Err(ConfigError::Virtual(_))
+        ));
+    }
+
+    #[test]
+    fn setups_from_before_virtual_devices_still_load() {
+        let config = Config::from_json(r#"{"host":null,"routes":[]}"#).unwrap();
+        assert!(config.virtuals.is_empty());
     }
 
     #[test]

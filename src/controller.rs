@@ -23,6 +23,10 @@ const RESCAN: Duration = Duration::from_secs(3);
 pub struct Inventory {
     pub inputs: Vec<AudioInput>,
     pub outputs: Vec<AudioOutput>,
+    /// Virtual microphones that audio can be played into, which are not among
+    /// the outputs because they are not somewhere to listen in. Only those the
+    /// user made are listed.
+    pub microphones: Vec<AudioOutput>,
     pub video: VideoDevices,
     pub serial: Vec<SerialDevice>,
 }

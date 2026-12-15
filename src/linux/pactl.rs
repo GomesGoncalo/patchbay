@@ -7,7 +7,9 @@ use std::time::Duration;
 
 use thiserror::Error;
 
-use crate::devices::{self, AudioInput, AudioOutput, DeviceListError, OWN_PREFIX};
+use crate::devices::{
+    self, AudioInput, AudioOutput, DeviceListError, OWN_PREFIX, Virtual, VirtualKind,
+};
 use crate::domain::{ParseError, SessionId, SinkName, SourceName};
 use crate::process::output_within;
 
@@ -100,20 +102,40 @@ fn unload_module(pactl: &impl Pactl, id: ModuleId) -> Result<(), ServerError> {
 
 /// A device name shown to the user, safe to embed in module arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Label(String);
+pub struct Label {
+    text: String,
+    /// Put in the properties, to find the device by.
+    tag: Option<String>,
+}
 
 impl Label {
     /// Drops the characters that would end the quoting around it.
     pub fn new(raw: &str) -> Self {
-        Self(
-            raw.chars()
+        Self {
+            text: raw
+                .chars()
                 .filter(|c| !c.is_control() && !"\"'\\".contains(*c))
                 .collect(),
-        )
+            tag: None,
+        }
+    }
+
+    /// Marks the device as belonging to `session`, so that cleaning up after
+    /// the session finds it.
+    pub fn tagged(mut self, session: SessionId) -> Self {
+        self.tag = Some(session.tag());
+        self
     }
 
     fn property(&self, key: &str) -> String {
-        format!("{key}=\"device.description='patchbay: {}'\"", self.0)
+        let tag = self
+            .tag
+            .as_ref()
+            .map_or_else(String::new, |tag| format!(" patchbay.session={tag}"));
+        format!(
+            "{key}=\"device.description='patchbay: {}'{tag}\"",
+            self.text
+        )
     }
 }
 
@@ -139,6 +161,16 @@ pub fn create_mic(
 ) -> Result<VirtualMic, ServerError> {
     let sink = format!("{}{index}_feed", session.tag());
     let source = format!("{}{index}_mic", session.tag());
+    create_mic_named(pactl, &sink, &source, label)
+}
+
+/// A microphone with the given names, which must be ours and not in use.
+pub fn create_mic_named(
+    pactl: &impl Pactl,
+    sink: &str,
+    source: &str,
+    label: &Label,
+) -> Result<VirtualMic, ServerError> {
     let feed: SinkName = sink.parse()?;
 
     let sink_module = load_module(
@@ -177,6 +209,15 @@ pub fn create_speaker(
     label: &Label,
 ) -> Result<VirtualSpeaker, ServerError> {
     let sink = format!("{}{index}_speaker", session.tag());
+    create_speaker_named(pactl, &sink, label)
+}
+
+/// A speaker with the given name, which must be ours and not in use.
+pub fn create_speaker_named(
+    pactl: &impl Pactl,
+    sink: &str,
+    label: &Label,
+) -> Result<VirtualSpeaker, ServerError> {
     let monitor: SourceName = format!("{sink}.monitor").parse()?;
     let module = load_module(
         pactl,
@@ -187,6 +228,69 @@ pub fn create_speaker(
         ],
     )?;
     Ok(VirtualSpeaker { monitor, module })
+}
+
+/// A virtual device the user made, removed from its server when dropped.
+pub struct OnServer {
+    server: AudioServer,
+    made: Option<Made>,
+}
+
+enum Made {
+    Speaker(VirtualSpeaker),
+    Mic(VirtualMic),
+}
+
+impl Drop for OnServer {
+    fn drop(&mut self) {
+        // Nothing to do about a failure: the watchdog, or the next run, removes
+        // what is left.
+        let _ = match self.made.take() {
+            Some(Made::Speaker(speaker)) => speaker.remove(&self.server),
+            Some(Made::Mic(mic)) => mic.remove(&self.server),
+            None => Ok(()),
+        };
+    }
+}
+
+/// Makes `which` on `server`. For the other computer, `session` is put in the
+/// modules' arguments, which is how its watchdog finds them if the connection
+/// dies.
+pub fn create_on(
+    server: &AudioServer,
+    which: Virtual,
+    session: Option<SessionId>,
+) -> Result<OnServer, ServerError> {
+    let label = Label::new(&which.label());
+    let label = match session {
+        Some(session) => label.tagged(session),
+        None => label,
+    };
+    let made = match which.kind {
+        VirtualKind::Speaker => {
+            Made::Speaker(create_speaker_named(server, &which.sink_name(), &label)?)
+        }
+        VirtualKind::Microphone => Made::Mic(create_mic_named(
+            server,
+            &which.sink_name(),
+            &which.source_name(),
+            &label,
+        )?),
+    };
+    Ok(OnServer {
+        server: server.clone(),
+        made: Some(made),
+    })
+}
+
+/// Makes `which` on this computer. Devices an earlier run left behind are
+/// removed first, once, since they would have the same names.
+pub fn create_local(which: Virtual) -> Result<OnServer, ServerError> {
+    static CLEANED: std::sync::Once = std::sync::Once::new();
+    CLEANED.call_once(|| {
+        let _ = remove_stale(&AudioServer::Local);
+    });
+    create_on(&AudioServer::Local, which, None)
 }
 
 impl VirtualMic {
@@ -301,6 +405,42 @@ mod tests {
             speaker.monitor.as_str(),
             "patchbay_000000ab_1_speaker.monitor"
         );
+    }
+
+    #[test]
+    fn devices_can_be_made_under_fixed_names() {
+        let fake = Fake::default();
+        let speaker = create_speaker_named(&fake, "patchbay_speaker", &Label::new("s")).unwrap();
+        assert_eq!(speaker.monitor.as_str(), "patchbay_speaker.monitor");
+        let mic =
+            create_mic_named(&fake, "patchbay_m_feed", "patchbay_m", &Label::new("m")).unwrap();
+        assert_eq!(mic.feed.as_str(), "patchbay_m_feed");
+        let calls = fake.calls.borrow();
+        assert!(calls[0].contains("sink_name=patchbay_speaker "));
+        assert!(calls[2].contains("source_name=patchbay_m "));
+    }
+
+    #[test]
+    fn a_session_can_find_the_devices_it_made() {
+        let fake = Fake::default();
+        let which = Virtual {
+            id: 4,
+            kind: VirtualKind::Microphone,
+        };
+        let session = SessionId(0xab);
+        create_on_fake(&fake, which, Some(session));
+        let calls = fake.calls.borrow();
+        assert!(
+            calls.iter().all(|c| c.contains(&session.tag())),
+            "{calls:?}"
+        );
+    }
+
+    /// `create_on`, with a fake in place of the server.
+    fn create_on_fake(fake: &Fake, which: Virtual, session: Option<SessionId>) {
+        let label = Label::new(&which.label());
+        let label = session.map_or(label.clone(), |s| label.tagged(s));
+        create_mic_named(fake, &which.sink_name(), &which.source_name(), &label).unwrap();
     }
 
     #[test]

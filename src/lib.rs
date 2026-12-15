@@ -28,3 +28,4 @@ pub mod ssh;
 pub mod stats;
 pub mod ui;
 pub mod video;
+pub mod virtuals;

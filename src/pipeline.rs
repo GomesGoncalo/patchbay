@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use thiserror::Error;
 
+use crate::devices::Virtual;
 use crate::domain::{SinkName, SourceName, VideoSource, VideoTarget};
 use crate::serial::{Baud, SerialPort};
 use crate::video::pipeline::Quality;
@@ -186,6 +187,8 @@ pub enum Outlet {
 pub enum Inlet {
     /// A new microphone to be created on the other computer.
     RemoteNewMic,
+    /// A virtual microphone the user made on the other computer.
+    RemoteMic(SinkName),
     /// Speakers or headphones on this computer.
     LocalOutput(SinkName),
     /// A virtual camera or a window on the other computer.
@@ -228,6 +231,12 @@ pub enum Route {
     SendInput {
         input: SourceName,
     },
+    /// Send an input of this computer into a virtual microphone the user made
+    /// on the other one, which any number of wires can feed.
+    FeedMic {
+        input: SourceName,
+        mic: SinkName,
+    },
     ReceiveNewSpeaker {
         play_on: SinkName,
     },
@@ -260,9 +269,20 @@ pub struct Incompatible;
 impl Route {
     pub fn connect(from: &Outlet, to: &Inlet) -> Result<Self, Incompatible> {
         match (from, to) {
-            (Outlet::LocalInput(input), Inlet::LocalOutput(play_on)) => Ok(Self::Monitor {
+            (Outlet::LocalInput(input), Inlet::LocalOutput(play_on)) => {
+                // A speaker heard through itself would feed back on itself.
+                let speaker = Virtual::of_source(input);
+                if speaker.is_some() && speaker == Virtual::of_sink(play_on) {
+                    return Err(Incompatible);
+                }
+                Ok(Self::Monitor {
+                    input: input.clone(),
+                    play_on: play_on.clone(),
+                })
+            }
+            (Outlet::LocalInput(input), Inlet::RemoteMic(mic)) => Ok(Self::FeedMic {
                 input: input.clone(),
-                play_on: play_on.clone(),
+                mic: mic.clone(),
             }),
             (Outlet::LocalInput(input), Inlet::RemoteNewMic) => Ok(Self::SendInput {
                 input: input.clone(),
@@ -297,9 +317,9 @@ impl Route {
 
     pub fn outlet(&self) -> Outlet {
         match self {
-            Self::Monitor { input, .. } | Self::SendInput { input } => {
-                Outlet::LocalInput(input.clone())
-            }
+            Self::Monitor { input, .. }
+            | Self::SendInput { input }
+            | Self::FeedMic { input, .. } => Outlet::LocalInput(input.clone()),
             Self::ReceiveNewSpeaker { .. } => Outlet::RemoteNewSpeaker,
             Self::MirrorOutput { remote, .. } => Outlet::RemoteOutput(remote.clone()),
             Self::SendVideo { source, .. } => Outlet::LocalVideo(source.clone()),
@@ -313,6 +333,7 @@ impl Route {
     pub fn inlet(&self) -> Inlet {
         match self {
             Self::SendInput { .. } => Inlet::RemoteNewMic,
+            Self::FeedMic { mic, .. } => Inlet::RemoteMic(mic.clone()),
             Self::Monitor { play_on, .. }
             | Self::ReceiveNewSpeaker { play_on }
             | Self::MirrorOutput { play_on, .. } => Inlet::LocalOutput(play_on.clone()),
@@ -328,6 +349,7 @@ impl Route {
         match self {
             Self::Monitor { .. }
             | Self::SendInput { .. }
+            | Self::FeedMic { .. }
             | Self::ReceiveNewSpeaker { .. }
             | Self::MirrorOutput { .. } => Kind::Audio,
             Self::SendVideo { .. } | Self::ReceiveVideo { .. } => Kind::Video,
@@ -355,6 +377,7 @@ impl Route {
             Self::Monitor { .. } => Direction::WithinLocal,
             // Goes both ways, but is drawn from here.
             Self::SendInput { .. }
+            | Self::FeedMic { .. }
             | Self::SendVideo { .. }
             | Self::SendSerial { .. }
             | Self::ShareClipboard => Direction::ToRemote,
@@ -453,6 +476,7 @@ impl Pipeline {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::devices::VirtualKind;
     use crate::domain::VideoNode;
 
     fn source(name: &str) -> SourceName {
@@ -483,6 +507,7 @@ mod tests {
     fn inlets() -> Vec<Inlet> {
         vec![
             Inlet::RemoteNewMic,
+            Inlet::RemoteMic(sink("patchbay_v2_feed")),
             Inlet::LocalOutput(sink("headphones")),
             Inlet::RemoteView(VideoTarget::Camera(VideoNode(2))),
             Inlet::LocalView(VideoTarget::Window),
@@ -493,13 +518,28 @@ mod tests {
     }
 
     #[test]
-    fn only_the_nine_sensible_pairs_connect() {
+    fn only_the_ten_sensible_pairs_connect() {
         let connected = outlets()
             .iter()
             .flat_map(|o| inlets().into_iter().map(move |i| Route::connect(o, &i)))
             .filter(Result::is_ok)
             .count();
-        assert_eq!(connected, 9);
+        assert_eq!(connected, 10);
+    }
+
+    #[test]
+    fn a_virtual_speaker_cannot_be_heard_through_itself() {
+        let speaker = |id| Virtual {
+            id,
+            kind: VirtualKind::Speaker,
+        };
+        let from = |v: Virtual| Outlet::LocalInput(v.source_name().parse().unwrap());
+        let into = |v: Virtual| Inlet::LocalOutput(v.sink_name().parse().unwrap());
+        assert_eq!(
+            Route::connect(&from(speaker(1)), &into(speaker(1))),
+            Err(Incompatible)
+        );
+        assert!(Route::connect(&from(speaker(1)), &into(speaker(2))).is_ok());
     }
 
     #[test]

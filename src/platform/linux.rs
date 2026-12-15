@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::{AudioHost, ClipboardHost, SerialHost, SystemHost, VideoHost};
-use crate::devices::{AudioInput, AudioOutput};
+use crate::devices::{AudioInput, AudioOutput, Virtual};
 use crate::domain::{CapturePath, SessionId, SinkName, SourceName, VideoSource, VideoTarget};
 use crate::linux::clipboard;
 use crate::linux::pactl::{self, AudioServer};
@@ -35,6 +35,7 @@ pub struct Linux;
 impl AudioHost for Linux {
     type Recorder = PulseRecorder;
     type Player = PulsePlayer;
+    type Virtual = pactl::OnServer;
 
     fn audio_inputs() -> Result<Vec<AudioInput>, String> {
         pactl::list_inputs(&AudioServer::Local).map_err(|e| e.to_string())
@@ -50,6 +51,10 @@ impl AudioHost for Linux {
 
     fn play_audio(sink: &SinkName) -> Result<PulsePlayer, String> {
         PulsePlayer::open(&AudioServer::Local, sink)
+    }
+
+    fn create_virtual(which: Virtual) -> Result<pactl::OnServer, String> {
+        pactl::create_local(which).map_err(|e| e.to_string())
     }
 }
 

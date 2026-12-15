@@ -11,6 +11,14 @@ impl App {
         bar.rename
             .set_visible(picked.is_some_and(End::can_be_renamed));
         bar.hide.set_visible(picked.is_some());
+        let device = picked.and_then(End::virtual_device);
+        bar.remove_device.set_visible(device.is_some());
+        if let (Some(end), Some(device)) = (picked, device) {
+            let free = !model::virtual_in_use(device, end.side(), &state.config.pipeline);
+            bar.remove_device.set_sensitive(free);
+            bar.remove_device
+                .set_tooltip_text((!free).then_some("Remove its wires first"));
+        }
         let Some(end) = picked else { return };
         let hidden = state.prefs.is_hidden(&end.id());
         let allowed = hidden || model::can_be_hidden(end, &state.config.pipeline);
@@ -30,6 +38,43 @@ impl App {
             let hidden = state.prefs.is_hidden(&id);
             state.prefs.set_hidden(id, !hidden);
         }
+        self.prefs_changed();
+    }
+
+    pub(super) fn add_virtual(&self, place: Place, kind: VirtualKind) {
+        {
+            let mut state = self.state.borrow_mut();
+            state.config.virtuals.add(place, kind);
+            state.snapshot = state.named_snapshot();
+        }
+        self.save();
+        self.refresh();
+    }
+
+    /// Forgets the virtual device that has been clicked, and what it was called.
+    pub(super) fn remove_virtual(&self) {
+        {
+            let mut state = self.state.borrow_mut();
+            let Some(end) = state.picked.clone() else {
+                return;
+            };
+            let Some(device) = end.virtual_device() else {
+                return;
+            };
+            let side = end.side();
+            if model::virtual_in_use(device, side, &state.config.pipeline) {
+                return;
+            }
+            // So that nothing is left to be inherited, or shown as hidden.
+            for end in model::ends_of(device, model::place(side)) {
+                state.prefs.rename(end.id(), None);
+                state.prefs.set_hidden(end.id(), false);
+            }
+            state.config.virtuals.remove(device);
+            state.picked = None;
+            state.snapshot = state.named_snapshot();
+        }
+        self.save();
         self.prefs_changed();
     }
 
@@ -88,7 +133,7 @@ impl App {
         {
             let mut state = self.state.borrow_mut();
             state.prefs.rename(end.id(), name);
-            state.snapshot = model::with_names(state.unnamed.clone(), &state.prefs);
+            state.snapshot = state.named_snapshot();
             state.picked = None;
         }
         self.prefs_changed();

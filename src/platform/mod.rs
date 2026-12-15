@@ -13,7 +13,7 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-use crate::devices::{AudioInput, AudioOutput};
+use crate::devices::{AudioInput, AudioOutput, Virtual};
 use crate::domain::{CapturePath, SessionId, SinkName, SourceName, VideoSource, VideoTarget};
 use crate::relay::{Player, Recorder};
 use crate::remote::Script;
@@ -41,6 +41,8 @@ pub trait AudioHost {
     type Recorder: Recorder;
     /// What plays on an output.
     type Player: Player;
+    /// A virtual device made here, removed when dropped.
+    type Virtual: Send + 'static;
 
     /// The inputs, such as microphones.
     fn audio_inputs() -> Result<Vec<AudioInput>, String>;
@@ -54,6 +56,10 @@ pub trait AudioHost {
 
     /// Starts playing on an output, with the same promise.
     fn play_audio(sink: &SinkName) -> Result<Self::Player, String>;
+
+    /// Makes a virtual speaker or microphone, listed with the real ones under
+    /// the names in [`Virtual`].
+    fn create_virtual(which: Virtual) -> Result<Self::Virtual, String>;
 }
 
 /// The cameras and screens here.

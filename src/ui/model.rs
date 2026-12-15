@@ -1,6 +1,7 @@
 //! What the pipeline editor shows, worked out without any widgets.
 
 use crate::controller::{Connection, Inventory, Snapshot};
+use crate::devices::{Place, Virtual, VirtualKind, Virtuals};
 use crate::domain::{SinkName, SourceName, VideoNode, VideoSource, VideoTarget};
 use crate::pipeline::{Direction, Incompatible, Inlet, Kind, Outlet, Pipeline, Route};
 use crate::prefs::{DeviceId, DevicePrefs, SectionId};
@@ -39,7 +40,8 @@ impl End {
                 | Outlet::RemoteSerial(_),
             )
             | Self::To(
-                Inlet::RemoteNewMic
+                Inlet::RemoteMic(_)
+                | Inlet::RemoteNewMic
                 | Inlet::RemoteView(_)
                 | Inlet::RemoteNewSerial
                 | Inlet::RemoteClipboard,
@@ -54,7 +56,9 @@ impl End {
             Self::From(
                 Outlet::LocalInput(_) | Outlet::RemoteNewSpeaker | Outlet::RemoteOutput(_),
             )
-            | Self::To(Inlet::RemoteNewMic | Inlet::LocalOutput(_)) => Kind::Audio,
+            | Self::To(Inlet::RemoteNewMic | Inlet::RemoteMic(_) | Inlet::LocalOutput(_)) => {
+                Kind::Audio
+            }
             Self::From(Outlet::LocalVideo(_) | Outlet::RemoteVideo(_))
             | Self::To(Inlet::LocalView(_) | Inlet::RemoteView(_)) => Kind::Video,
             Self::From(Outlet::LocalSerial(_) | Outlet::RemoteSerial(_))
@@ -85,6 +89,7 @@ impl End {
                 "clipboard".into()
             }
             Self::To(Inlet::RemoteNewMic) => "new microphone".into(),
+            Self::To(Inlet::RemoteMic(name)) => format!("microphone {name}"),
             Self::To(Inlet::LocalOutput(name)) => format!("output {name}"),
             Self::To(Inlet::LocalView(target) | Inlet::RemoteView(target)) => {
                 format!("view {}", view(target))
@@ -112,6 +117,7 @@ impl End {
             )
             | Self::To(
                 Inlet::LocalOutput(_)
+                | Inlet::RemoteMic(_)
                 | Inlet::LocalView(VideoTarget::Camera(_))
                 | Inlet::RemoteView(VideoTarget::Camera(_)),
             ) => true,
@@ -147,6 +153,9 @@ pub fn with_names(mut snapshot: Snapshot, prefs: &DevicePrefs) -> Snapshot {
             &mut d.label,
         );
     }
+    for d in &mut snapshot.remote.microphones {
+        rename(End::To(Inlet::RemoteMic(d.name.clone())), &mut d.label);
+    }
     type Video = fn(VideoSource) -> Outlet;
     type View = fn(VideoTarget) -> Inlet;
     type Serial = fn(SerialPort) -> Outlet;
@@ -181,6 +190,80 @@ pub fn with_names(mut snapshot: Snapshot, prefs: &DevicePrefs) -> Snapshot {
         }
     }
     snapshot
+}
+
+/// The snapshot with the virtual devices the user made, which the sound
+/// servers only list while a wire is using them.
+pub fn with_virtuals(mut snapshot: Snapshot, virtuals: &Virtuals) -> Snapshot {
+    let here = &mut snapshot.local;
+    for device in virtuals.on(Place::Here) {
+        here.outputs.extend(device.output());
+        here.inputs.extend(device.input());
+    }
+    let there = &mut snapshot.remote;
+    for device in virtuals.on(Place::There) {
+        match device.kind {
+            // Listened in on, like any other output there.
+            VirtualKind::Speaker => there.outputs.extend(device.output()),
+            VirtualKind::Microphone => there.microphones.extend(device.output()),
+        }
+    }
+    snapshot
+}
+
+impl End {
+    /// The virtual device this end belongs to, if it is one of the user's.
+    pub fn virtual_device(&self) -> Option<Virtual> {
+        match self {
+            Self::From(Outlet::LocalInput(name)) => Virtual::of_source(name),
+            Self::To(Inlet::LocalOutput(name) | Inlet::RemoteMic(name))
+            | Self::From(Outlet::RemoteOutput(name)) => Virtual::of_sink(name),
+            _ => None,
+        }
+    }
+}
+
+/// Every card that stands for `device`, which is two for a speaker here: one to
+/// wire from and one to wire into.
+pub fn ends_of(device: Virtual, place: Place) -> Vec<End> {
+    let sink = device.sink_name().parse().ok();
+    let source = device.source_name().parse().ok();
+    match (place, device.kind) {
+        (Place::Here, VirtualKind::Speaker) => [
+            source.map(|n| End::From(Outlet::LocalInput(n))),
+            sink.map(|n| End::To(Inlet::LocalOutput(n))),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
+        (Place::Here, VirtualKind::Microphone) => sink
+            .map(|n| End::To(Inlet::LocalOutput(n)))
+            .into_iter()
+            .collect(),
+        (Place::There, VirtualKind::Speaker) => sink
+            .map(|n| End::From(Outlet::RemoteOutput(n)))
+            .into_iter()
+            .collect(),
+        (Place::There, VirtualKind::Microphone) => sink
+            .map(|n| End::To(Inlet::RemoteMic(n)))
+            .into_iter()
+            .collect(),
+    }
+}
+
+/// Which computer a column is about.
+pub fn place(side: Side) -> Place {
+    match side {
+        Side::Here => Place::Here,
+        Side::There => Place::There,
+    }
+}
+
+/// Whether a wire uses any card of this device, which then has to stay.
+pub fn virtual_in_use(device: Virtual, side: Side, pipeline: &Pipeline) -> bool {
+    ends_of(device, place(side))
+        .iter()
+        .any(|end| in_use(end, pipeline))
 }
 
 /// What one column shows.
@@ -305,6 +388,14 @@ fn output_label(inventory: &Inventory, name: &SinkName) -> String {
         .map_or_else(|| name.to_string(), |d| d.label.clone())
 }
 
+fn microphone_label(inventory: &Inventory, name: &SinkName) -> String {
+    inventory
+        .microphones
+        .iter()
+        .find(|d| d.name == *name)
+        .map_or_else(|| name.to_string(), |d| d.label.clone())
+}
+
 fn screen_title(label: &str, name: &str) -> String {
     format!("Screen {name}: {label}")
 }
@@ -363,6 +454,7 @@ pub fn title(end: &End, snapshot: &Snapshot) -> String {
         End::From(Outlet::LocalVideo(source)) => source_label(&snapshot.local, source),
         End::From(Outlet::RemoteVideo(source)) => source_label(&snapshot.remote, source),
         End::To(Inlet::RemoteNewMic) => "New virtual microphone".into(),
+        End::To(Inlet::RemoteMic(name)) => microphone_label(&snapshot.remote, name),
         End::To(Inlet::LocalOutput(name)) => output_label(&snapshot.local, name),
         End::To(Inlet::LocalView(target)) => target_label(&snapshot.local, *target),
         End::To(Inlet::RemoteView(target)) => target_label(&snapshot.remote, *target),
@@ -417,11 +509,20 @@ pub fn ports(side: Side, snapshot: &Snapshot, pipeline: &Pipeline) -> Vec<Port> 
         Side::Here => {
             let inputs = snapshot.local.inputs.iter().map(|d| {
                 let end = End::From(Outlet::LocalInput(d.name.clone()));
-                port(end, &d.label, "input · send")
+                let detail = match end.virtual_device() {
+                    Some(_) => "virtual speaker · send what plays",
+                    None => "input · send",
+                };
+                port(end, &d.label, detail)
             });
             let outputs = snapshot.local.outputs.iter().map(|d| {
                 let end = End::To(Inlet::LocalOutput(d.name.clone()));
-                port(end, &d.label, "output · play here")
+                let detail = match end.virtual_device().map(|v| v.kind) {
+                    Some(VirtualKind::Speaker) => "virtual speaker · play here",
+                    Some(VirtualKind::Microphone) => "virtual microphone · apps here record it",
+                    None => "output · play here",
+                };
+                port(end, &d.label, detail)
             });
             let sources = video_sources(
                 &snapshot.local,
@@ -478,7 +579,15 @@ pub fn ports(side: Side, snapshot: &Snapshot, pipeline: &Pipeline) -> Vec<Port> 
                 .map(|(end, detail)| port(end.clone(), title(&end, snapshot), detail));
             let outputs = snapshot.remote.outputs.iter().map(|d| {
                 let end = End::From(Outlet::RemoteOutput(d.name.clone()));
-                port(end, &d.label, "output · listen in")
+                let detail = match end.virtual_device() {
+                    Some(_) => "virtual speaker · listen in",
+                    None => "output · listen in",
+                };
+                port(end, &d.label, detail)
+            });
+            let microphones = snapshot.remote.microphones.iter().map(|d| {
+                let end = End::To(Inlet::RemoteMic(d.name.clone()));
+                port(end, &d.label, "virtual microphone · appears there")
             });
             let loopbacks = snapshot.remote.video.loopbacks.iter().map(|d| {
                 let end = End::To(Inlet::RemoteView(VideoTarget::Camera(d.node)));
@@ -504,6 +613,7 @@ pub fn ports(side: Side, snapshot: &Snapshot, pipeline: &Pipeline) -> Vec<Port> 
                 port(end, NEW_SERIAL, "appears there as a serial port")
             });
             new.chain(outputs)
+                .chain(microphones)
                 .chain(loopbacks)
                 .chain(window)
                 .chain(sources)
@@ -629,6 +739,10 @@ pub fn pinned(route: &Route, snapshot: &Snapshot) -> Option<Route> {
     let (local, remote) = (&snapshot.local, &snapshot.remote);
     Some(match route {
         Route::SendInput { input: old } => Route::SendInput { input: input(old)? },
+        Route::FeedMic { input: old, mic } => Route::FeedMic {
+            input: input(old)?,
+            mic: mic.clone(),
+        },
         Route::Monitor { input: i, play_on } => {
             let (new_in, new_out) = (input(i), output(play_on));
             if new_in.is_none() && new_out.is_none() {
@@ -728,6 +842,11 @@ pub fn consequence(route: &Route, snapshot: &Snapshot) -> String {
         Route::SendInput { input } => format!(
             "Create a microphone there that carries “{}” from this computer.",
             input_label(&snapshot.local, input)
+        ),
+        Route::FeedMic { input, mic } => format!(
+            "Send “{}” from this computer into “{}” there.",
+            input_label(&snapshot.local, input),
+            microphone_label(&snapshot.remote, mic)
         ),
         Route::ReceiveNewSpeaker { play_on } => format!(
             "Create a speaker there; what plays on it is heard on “{}” here.",
@@ -900,6 +1019,100 @@ mod tests {
         assert_eq!(pinned(&stable, &snapshot), None);
         // Nothing is known about a port that is not plugged in.
         assert_eq!(pinned(&numbered, &Snapshot::default()), None);
+    }
+
+    fn made(here: &[VirtualKind], there: &[VirtualKind]) -> (Virtuals, Snapshot) {
+        let mut virtuals = Virtuals::default();
+        for kind in here {
+            virtuals.add(Place::Here, *kind);
+        }
+        for kind in there {
+            virtuals.add(Place::There, *kind);
+        }
+        (
+            virtuals.clone(),
+            with_virtuals(Snapshot::default(), &virtuals),
+        )
+    }
+
+    #[test]
+    fn a_virtual_speaker_here_can_be_wired_both_ways() {
+        let (_, snapshot) = made(&[VirtualKind::Speaker], &[]);
+        let titles: Vec<_> = ports(Side::Here, &snapshot, &Pipeline::default())
+            .into_iter()
+            .filter(|p| p.end.virtual_device().is_some())
+            .map(|p| (p.end.clone(), p.detail))
+            .collect();
+        // One card to play into, one for what has been played.
+        assert_eq!(titles.len(), 2);
+        let into = titles
+            .iter()
+            .find_map(|(e, _)| matches!(e, End::To(_)).then_some(e));
+        let from = titles
+            .iter()
+            .find_map(|(e, _)| matches!(e, End::From(_)).then_some(e));
+        // So a wire to a real speaker can take over from what plays into it.
+        let real = End::To(Inlet::LocalOutput("alsa_output.hp".parse().unwrap()));
+        assert!(join(from.unwrap(), &real).is_ok());
+        assert!(join(&End::From(Outlet::RemoteNewSpeaker), into.unwrap()).is_ok());
+        // But not back into itself.
+        assert_eq!(join(from.unwrap(), into.unwrap()), Err(Incompatible));
+    }
+
+    #[test]
+    fn a_virtual_microphone_here_is_only_played_into() {
+        let (_, snapshot) = made(&[VirtualKind::Microphone], &[]);
+        let ends: Vec<_> = ports(Side::Here, &snapshot, &Pipeline::default())
+            .into_iter()
+            .filter(|p| p.end.virtual_device().is_some())
+            .collect();
+        assert_eq!(ends.len(), 1);
+        assert!(matches!(ends[0].end, End::To(Inlet::LocalOutput(_))));
+    }
+
+    #[test]
+    fn virtual_devices_there_are_listed_in_the_other_column() {
+        let (virtuals, snapshot) = made(&[], &[VirtualKind::Speaker, VirtualKind::Microphone]);
+        let cards = ports(Side::There, &snapshot, &Pipeline::default());
+        let devices: Vec<_> = cards
+            .iter()
+            .filter_map(|p| p.end.virtual_device())
+            .collect();
+        assert_eq!(devices, virtuals.on(Place::There));
+        // Anything here can feed the microphone, and the speaker can be heard here.
+        let mic = cards
+            .iter()
+            .find(|p| {
+                p.end
+                    .virtual_device()
+                    .is_some_and(|d| d.kind == VirtualKind::Microphone)
+            })
+            .unwrap();
+        let input = End::From(Outlet::LocalInput("alsa_input.m".parse().unwrap()));
+        assert!(matches!(join(&input, &mic.end), Ok(Route::FeedMic { .. })));
+        assert!(mic.end.can_be_renamed());
+        assert_eq!(mic.end.side(), Side::There);
+    }
+
+    #[test]
+    fn every_card_of_a_device_is_found_for_removal() {
+        let (virtuals, snapshot) = made(&[VirtualKind::Speaker], &[VirtualKind::Microphone]);
+        let cards = ports(Side::Here, &snapshot, &Pipeline::default());
+        for (place, device) in [
+            (Place::Here, virtuals.on(Place::Here)[0]),
+            (Place::There, virtuals.on(Place::There)[0]),
+        ] {
+            let ends = ends_of(device, place);
+            assert!(!ends.is_empty());
+            assert!(ends.iter().all(|e| e.virtual_device() == Some(device)));
+        }
+        assert_eq!(
+            cards
+                .iter()
+                .filter(|p| p.end.virtual_device().is_some())
+                .count(),
+            2
+        );
     }
 
     #[test]

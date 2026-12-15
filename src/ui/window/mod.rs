@@ -21,6 +21,7 @@ use super::wire::Curve;
 use crate::capture::{self, Tap, Taps};
 use crate::config::{self, Config};
 use crate::controller::{Command, Connection, Controller, Inventory, Snapshot};
+use crate::devices::{Place, VirtualKind};
 use crate::domain::{SshHost, VideoSource};
 use crate::live::SshConnector;
 use crate::log;
@@ -84,6 +85,15 @@ struct State {
     watch: Watch,
 }
 
+impl State {
+    /// What the cards show: the devices found, the ones the user made, and the
+    /// names the user gave them.
+    fn named_snapshot(&self) -> Snapshot {
+        let with_virtuals = model::with_virtuals(self.unnamed.clone(), &self.config.virtuals);
+        model::with_names(with_virtuals, &self.prefs)
+    }
+}
+
 enum Preview {
     Input(Listening),
     Camera(Watching),
@@ -104,6 +114,8 @@ struct Widgets {
     there_hint: gtk::Label,
     /// Shows or hides the hidden cards of each column.
     unhide: [gtk::Button; 2],
+    /// Per column: make a virtual speaker, and a virtual microphone.
+    add_virtual: [[gtk::Button; 2]; 2],
     canvas: gtk::DrawingArea,
     bar: Bar,
 }
@@ -131,8 +143,19 @@ pub fn run() -> ExitCode {
     }
 }
 
+/// The widgets of one column.
+struct Pane {
+    outer: gtk::Box,
+    cards: gtk::Box,
+    heading: gtk::Label,
+    hint: gtk::Label,
+    unhide: gtk::Button,
+    /// Make a virtual speaker, and a virtual microphone.
+    add: [gtk::Button; 2],
+}
+
 /// A heading, the cards, and advice below them.
-fn column(heading: &str) -> (gtk::Box, gtk::Box, gtk::Label, gtk::Label, gtk::Button) {
+fn column(heading: &str) -> Pane {
     let outer = gtk::Box::new(gtk::Orientation::Vertical, 8);
     outer.set_width_request(280);
     let label = gtk::Label::new(Some(heading));
@@ -152,8 +175,27 @@ fn column(heading: &str) -> (gtk::Box, gtk::Box, gtk::Label, gtk::Label, gtk::Bu
     unhide.set_visible(false);
     outer.append(&cards);
     outer.append(&unhide);
+    let adding = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    adding.set_halign(gtk::Align::Center);
+    let add = ["Add virtual speaker", "Add virtual microphone"].map(|text| {
+        let button = gtk::Button::with_label(text);
+        button.add_css_class("flat");
+        button.set_tooltip_text(Some(
+            "Made when a wire first uses it, and removed with the last one",
+        ));
+        adding.append(&button);
+        button
+    });
+    outer.append(&adding);
     outer.append(&hint);
-    (outer, cards, label, hint, unhide)
+    Pane {
+        outer,
+        cards,
+        heading: label,
+        hint,
+        unhide,
+        add,
+    }
 }
 
 fn install_css() {
@@ -209,9 +251,21 @@ impl App {
         header.pack_end(&save);
         header.pack_end(&load);
 
-        let (here_column, here, _, here_hint, unhide_here) = column("This computer");
-        let (there_column, there, there_heading, there_hint, unhide_there) =
-            column("Other computer");
+        let (here_pane, there_pane) = (column("This computer"), column("Other computer"));
+        let (here_column, here, here_hint, unhide_here) = (
+            here_pane.outer,
+            here_pane.cards,
+            here_pane.hint,
+            here_pane.unhide,
+        );
+        let (there_column, there, there_heading, there_hint, unhide_there) = (
+            there_pane.outer,
+            there_pane.cards,
+            there_pane.heading,
+            there_pane.hint,
+            there_pane.unhide,
+        );
+        let add_virtual = [here_pane.add, there_pane.add];
         let canvas = gtk::DrawingArea::new();
         canvas.set_hexpand(true);
         canvas.set_vexpand(true);
@@ -290,6 +344,7 @@ impl App {
                 here_hint,
                 there_hint,
                 unhide: [unhide_here, unhide_there],
+                add_virtual,
                 canvas,
                 bar,
             },
@@ -467,6 +522,26 @@ impl App {
             });
         }
 
+        for (buttons, place) in self
+            .widgets
+            .add_virtual
+            .iter()
+            .zip([Place::Here, Place::There])
+        {
+            for (button, kind) in buttons
+                .iter()
+                .zip([VirtualKind::Speaker, VirtualKind::Microphone])
+            {
+                let app = self.clone();
+                button.connect_clicked(move |_| app.add_virtual(place, kind));
+            }
+        }
+        let app = self.clone();
+        self.widgets
+            .bar
+            .remove_device
+            .connect_clicked(move |_| app.remove_virtual());
+
         let app = self.clone();
         self.widgets
             .bar
@@ -537,8 +612,8 @@ impl App {
                 {
                     let mut state = app.state.borrow_mut();
                     state.meter.update(Instant::now(), &snapshot.counters);
-                    state.snapshot = model::with_names(snapshot.clone(), &state.prefs);
                     state.unnamed = snapshot;
+                    state.snapshot = state.named_snapshot();
                 }
                 app.notify();
                 app.pin_devices();

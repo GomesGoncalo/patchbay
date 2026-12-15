@@ -25,6 +25,7 @@ pub(super) struct Bar {
     pub(super) open_log: gtk::Button,
     pub(super) rename: gtk::Button,
     pub(super) hide: gtk::Button,
+    pub(super) remove_device: gtk::Button,
     pub(super) level: gtk::LevelBar,
     pub(super) preview: gtk::Button,
     pub(super) remove: gtk::Button,
@@ -151,6 +152,9 @@ impl Bar {
         let hide = gtk::Button::new();
         hide.set_visible(false);
         footer.append(&hide);
+        let remove_device = gtk::Button::with_label("Delete device");
+        remove_device.set_visible(false);
+        footer.append(&remove_device);
         footer.append(&remove);
         let autoconnect = gtk::CheckButton::with_label("Connect on startup");
         footer.append(&autoconnect);
@@ -192,6 +196,7 @@ impl Bar {
             open_log,
             rename,
             hide,
+            remove_device,
             level,
             preview,
             remove,

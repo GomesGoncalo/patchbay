@@ -85,10 +85,27 @@ one click. **Save…** and **Load…** do the same with files of your choosing.
 |---|---|
 | Your input → *New virtual microphone* | A microphone appears on the other computer |
 | *New virtual speaker* → your output | A speaker appears there; what plays on it, you hear here |
+| Anything → a virtual speaker or microphone you made | See below |
 | Their output → your output | You hear what they are already playing there |
 | Your input → your output | You hear your own input; needs no connection |
 | A camera or capture card → a virtual camera on the other side | Video, either direction |
 | A serial port → *New virtual serial port* on the other side | The port appears there, either direction |
+
+### Virtual speakers and microphones
+
+*Add virtual speaker* and *Add virtual microphone*, under either column, make a
+device of your own. Rename it like any other card, and delete it, once it has no
+wires, with **Delete device**. You can make as many as you like.
+
+- A **virtual speaker** takes any number of wires, and its sound comes out as a
+  card of its own that you wire to a real output. To change where everything
+  plays, move that one wire. On the other computer, programs play on it and you
+  can listen here.
+- A **virtual microphone** takes any number of wires; programs on that computer
+  record from it as a microphone.
+
+They are made on the computer only while a wire uses them, and are saved with
+your setup.
 
 To check a device before wiring it, click its card: **Show level** gives a meter
 for an input, and **Preview** opens a window for a camera on this computer (this
