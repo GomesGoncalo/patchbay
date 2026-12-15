@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use thiserror::Error;
 
-use crate::devices::is_monitor_of;
+use crate::devices::{Virtual, VirtualKind, is_monitor_of};
 use crate::domain::{SinkName, SourceName, VideoSource, VideoTarget};
 use crate::serial::{Baud, SerialPort};
 use crate::video::pipeline::Quality;
@@ -314,6 +314,24 @@ impl Route {
         }
     }
 
+    /// The same two speakers wired the other way round: what plays on the
+    /// second one is heard on the first. Only a speaker's sound wired to
+    /// another output has one.
+    pub fn reversed(&self) -> Option<Self> {
+        let Self::Monitor { input, play_on } = self else {
+            return None;
+        };
+        let speaker = input.as_str().strip_suffix(".monitor")?.parse().ok()?;
+        // A virtual microphone is only played into; there is nothing to hear.
+        if Virtual::of_sink(play_on).is_some_and(|v| v.kind == VirtualKind::Microphone) {
+            return None;
+        }
+        Some(Self::Monitor {
+            input: format!("{play_on}.monitor").parse().ok()?,
+            play_on: speaker,
+        })
+    }
+
     pub fn outlet(&self) -> Outlet {
         match self {
             Self::Monitor { input, .. }
@@ -475,7 +493,6 @@ impl Pipeline {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::devices::{Virtual, VirtualKind};
     use crate::domain::VideoNode;
 
     fn source(name: &str) -> SourceName {
@@ -550,6 +567,35 @@ mod tests {
             Err(Incompatible)
         );
         assert!(Route::connect(&sound, &into("alsa_output.tv")).is_ok());
+    }
+
+    #[test]
+    fn two_speakers_can_be_wired_the_other_way_round() {
+        let monitor = |input: &str, play_on: &str| Route::Monitor {
+            input: source(input),
+            play_on: sink(play_on),
+        };
+        let forward = monitor("patchbay_v1_speaker.monitor", "alsa_output.hp");
+        let back = monitor("alsa_output.hp.monitor", "patchbay_v1_speaker");
+        assert_eq!(forward.reversed(), Some(back.clone()));
+        assert_eq!(back.reversed(), Some(forward));
+    }
+
+    #[test]
+    fn only_a_speakers_sound_wired_to_a_speaker_can_be_reversed() {
+        let monitor = |input: &str, play_on: &str| Route::Monitor {
+            input: source(input),
+            play_on: sink(play_on),
+        };
+        assert_eq!(monitor("alsa_input.mic", "alsa_output.hp").reversed(), None);
+        assert_eq!(
+            monitor("alsa_output.hp.monitor", "patchbay_v2_feed").reversed(),
+            None
+        );
+        let send = Route::SendInput {
+            input: source("alsa_output.hp.monitor"),
+        };
+        assert_eq!(send.reversed(), None);
     }
 
     #[test]

@@ -28,6 +28,7 @@ pub(super) struct Bar {
     pub(super) remove_device: gtk::Button,
     pub(super) level: gtk::LevelBar,
     pub(super) preview: gtk::Button,
+    pub(super) reverse: gtk::Button,
     pub(super) remove: gtk::Button,
     pub(super) autoconnect: gtk::CheckButton,
 }
@@ -42,6 +43,9 @@ impl Bar {
         let remove = gtk::Button::with_label("Remove wire");
         remove.add_css_class("destructive-action");
         remove.set_visible(false);
+        let reverse = gtk::Button::with_label("Reverse direction");
+        reverse.set_tooltip_text(Some("Hear the second speaker on the first instead"));
+        reverse.set_visible(false);
         let footer = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         footer.set_margin_top(8);
         footer.set_margin_bottom(8);
@@ -155,6 +159,7 @@ impl Bar {
         let remove_device = gtk::Button::with_label("Delete device");
         remove_device.set_visible(false);
         footer.append(&remove_device);
+        footer.append(&reverse);
         footer.append(&remove);
         let autoconnect = gtk::CheckButton::with_label("Connect on startup");
         footer.append(&autoconnect);
@@ -199,6 +204,7 @@ impl Bar {
             remove_device,
             level,
             preview,
+            reverse,
             remove,
             autoconnect,
         };
@@ -214,6 +220,12 @@ impl App {
             .bar
             .remove
             .set_visible(state.selected.is_some());
+        self.widgets.bar.reverse.set_visible(
+            state
+                .selected
+                .as_ref()
+                .is_some_and(|route| route.reversed().is_some()),
+        );
         // A setting of the app, so only shown when no wire or device is.
         self.widgets
             .bar

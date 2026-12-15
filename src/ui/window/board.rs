@@ -64,6 +64,30 @@ impl App {
         }
     }
 
+    /// Swaps the selected wire for the same two speakers wired the other way.
+    pub(super) fn reverse_wire(&self) {
+        let swapped = {
+            let mut state = self.state.borrow_mut();
+            let Some((old, new)) = state
+                .selected
+                .clone()
+                .and_then(|old| Some((old.clone(), old.reversed()?)))
+            else {
+                return;
+            };
+            let swapped = state.config.pipeline.replace(&old, new.clone());
+            if swapped {
+                state.selected = Some(new);
+            }
+            swapped
+        };
+        if swapped {
+            self.pipeline_changed();
+        } else {
+            self.toast("That wire already exists");
+        }
+    }
+
     /// Rebuilds the cards if they have changed.
     pub(super) fn show_cards(&self) {
         let columns = {

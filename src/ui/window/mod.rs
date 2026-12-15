@@ -497,6 +497,12 @@ impl App {
             .connect_clicked(move |_| app.toggle_preview());
 
         let app = self.clone();
+        self.widgets
+            .bar
+            .reverse
+            .connect_clicked(move |_| app.reverse_wire());
+
+        let app = self.clone();
         self.widgets.bar.remove.connect_clicked(move |_| {
             let selected = app.state.borrow_mut().selected.take();
             if let Some(route) = selected {

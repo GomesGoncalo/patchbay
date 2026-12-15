@@ -110,6 +110,11 @@ wire. A speaker cannot be wired into itself (`devices::is_monitor_of`, checked
 by `Route::connect`), but a loop through two speakers is not detected, as with
 virtual ones.
 
+Which speaker is heard on which depends on the cards picked: a speaker's
+"sound" card is the source, its "play here" card the destination. A selected
+wire between two speakers has **Reverse direction** (`Route::reversed`), which
+swaps it for the same two speakers the other way round, keeping its settings.
+
 ## Virtual speakers and microphones
 
 `SendInput` and `ReceiveNewSpeaker` each make their own virtual device on the

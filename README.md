@@ -88,7 +88,7 @@ one click. **Save…** and **Load…** do the same with files of your choosing.
 | Anything → a virtual speaker or microphone you made | See below |
 | Their output → your output | You hear what they are already playing there |
 | Your input → your output | You hear your own input; needs no connection |
-| Your speaker's sound → another of your outputs | What plays on one speaker also plays on the other; needs no connection |
+| Your speaker's sound → another of your outputs | What plays on one speaker also plays on the other; needs no connection. Select the wire and press **Reverse direction** to swap which one is heard on which |
 | A camera or capture card → a virtual camera on the other side | Video, either direction |
 | A serial port → *New virtual serial port* on the other side | The port appears there, either direction |
 
