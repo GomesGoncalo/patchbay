@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use thiserror::Error;
 
-use crate::devices::Virtual;
+use crate::devices::is_monitor_of;
 use crate::domain::{SinkName, SourceName, VideoSource, VideoTarget};
 use crate::serial::{Baud, SerialPort};
 use crate::video::pipeline::Quality;
@@ -271,8 +271,7 @@ impl Route {
         match (from, to) {
             (Outlet::LocalInput(input), Inlet::LocalOutput(play_on)) => {
                 // A speaker heard through itself would feed back on itself.
-                let speaker = Virtual::of_source(input);
-                if speaker.is_some() && speaker == Virtual::of_sink(play_on) {
+                if is_monitor_of(input, play_on) {
                     return Err(Incompatible);
                 }
                 Ok(Self::Monitor {
@@ -476,7 +475,7 @@ impl Pipeline {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::devices::VirtualKind;
+    use crate::devices::{Virtual, VirtualKind};
     use crate::domain::VideoNode;
 
     fn source(name: &str) -> SourceName {
@@ -540,6 +539,17 @@ mod tests {
             Err(Incompatible)
         );
         assert!(Route::connect(&from(speaker(1)), &into(speaker(2))).is_ok());
+    }
+
+    #[test]
+    fn a_real_speaker_can_be_sent_to_another_but_not_to_itself() {
+        let sound = Outlet::LocalInput(source("alsa_output.hp.monitor"));
+        let into = |name: &str| Inlet::LocalOutput(sink(name));
+        assert_eq!(
+            Route::connect(&sound, &into("alsa_output.hp")),
+            Err(Incompatible)
+        );
+        assert!(Route::connect(&sound, &into("alsa_output.tv")).is_ok());
     }
 
     #[test]

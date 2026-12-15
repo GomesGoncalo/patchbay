@@ -248,11 +248,15 @@ impl Connector for SshConnector {
 
     fn local_scan(&mut self) -> Scan {
         Box::new(|| {
-            inventory(
+            let mut here = inventory(
                 (Current::audio_inputs(), Current::audio_outputs()),
                 Current::video_devices(),
                 Current::serial_devices(),
-            )
+            );
+            // What this computer's speakers play can be wired on to another.
+            let sounds: Vec<_> = here.outputs.iter().map(AudioOutput::sound).collect();
+            here.inputs.extend(sounds);
+            here
         })
     }
 }

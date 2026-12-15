@@ -101,6 +101,15 @@ again (`-00` to `-01`) or picks another profile (`mono-fallback` to
 device has the same USB name apart from those two parts, the wire is moved to it
 (`model::pinned`), so the wire does not stay red next to a second, unwired card.
 
+## Sending one speaker's sound to another
+
+Every real output on this computer is also listed as a source, "<speaker>'s
+sound", which is its `.monitor` (`AudioOutput::sound`, added in
+`live.rs`'s `local_scan`). Wiring it to another output is an ordinary `Monitor`
+wire. A speaker cannot be wired into itself (`devices::is_monitor_of`, checked
+by `Route::connect`), but a loop through two speakers is not detected, as with
+virtual ones.
+
 ## Virtual speakers and microphones
 
 `SendInput` and `ReceiveNewSpeaker` each make their own virtual device on the

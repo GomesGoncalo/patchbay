@@ -184,6 +184,22 @@ pub struct AudioOutput {
     pub monitor: SourceName,
 }
 
+impl AudioOutput {
+    /// What this output is playing, as something to wire from.
+    pub fn sound(&self) -> AudioInput {
+        AudioInput {
+            name: self.monitor.clone(),
+            label: format!("{}'s sound", self.label),
+            usb: None,
+        }
+    }
+}
+
+/// Whether `input` records what `output` plays.
+pub fn is_monitor_of(input: &SourceName, output: &SinkName) -> bool {
+    input.as_str().strip_suffix(".monitor") == Some(output.as_str())
+}
+
 #[derive(Debug, Error)]
 #[error("unexpected output from pactl: {0}")]
 pub struct DeviceListError(#[from] serde_json::Error);
@@ -286,6 +302,16 @@ mod tests {
         assert_eq!(outputs.len(), 1);
         assert_eq!(outputs[0].label, "Headphones");
         assert_eq!(outputs[0].monitor.as_str(), "alsa_output.hp.monitor");
+    }
+
+    #[test]
+    fn an_output_offers_its_sound_as_an_input() {
+        let output = &parse_outputs(SINKS).unwrap()[0];
+        let sound = output.sound();
+        assert_eq!(sound.name, output.monitor);
+        assert_eq!(sound.label, "Headphones's sound");
+        assert!(is_monitor_of(&sound.name, &output.name));
+        assert!(!is_monitor_of(&sound.name, &"other".parse().unwrap()));
     }
 
     #[test]

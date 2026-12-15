@@ -511,6 +511,7 @@ pub fn ports(side: Side, snapshot: &Snapshot, pipeline: &Pipeline) -> Vec<Port> 
                 let end = End::From(Outlet::LocalInput(d.name.clone()));
                 let detail = match end.virtual_device() {
                     Some(_) => "virtual speaker · send what plays",
+                    None if d.name.as_str().ends_with(".monitor") => "speaker · send what plays",
                     None => "input · send",
                 };
                 port(end, &d.label, detail)
