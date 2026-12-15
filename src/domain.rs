@@ -167,11 +167,35 @@ fn is_device_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "._-:+".contains(c))
 }
 
+/// What stays the same in the name of a USB audio device when it is plugged in
+/// again: `alsa_input.usb-Shure_Inc_MV5C-00.mono-fallback` and
+/// `alsa_input.usb-Shure_Inc_MV5C-01.analog-stereo` are both
+/// `("alsa_input", "Shure_Inc_MV5C")`. The index counts the device's cards and
+/// the profile is whichever the sound server picked.
+fn usb_identity(name: &str) -> Option<(&str, &str)> {
+    let (kind, rest) = name.split_once('.')?;
+    let (device, _profile) = rest.strip_prefix("usb-")?.rsplit_once('.')?;
+    let (id, index) = device.rsplit_once('-')?;
+    let numbered = !index.is_empty() && index.chars().all(|c| c.is_ascii_digit());
+    (numbered && !id.is_empty()).then_some((kind, id))
+}
+
 macro_rules! device_name {
     ($(#[$doc:meta])* $name:ident) => {
         $(#[$doc])*
         #[derive(Debug, Clone, PartialEq, Eq, Hash)]
         pub struct $name(String);
+
+        impl $name {
+            /// Whether both names are of the same USB device, even if it has
+            /// come back with another index or profile.
+            pub fn same_usb_device(&self, other: &Self) -> bool {
+                match (usb_identity(&self.0), usb_identity(&other.0)) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => false,
+                }
+            }
+        }
 
         impl FromStr for $name {
             type Err = ParseError;
@@ -344,6 +368,22 @@ mod tests {
         let name = |s: &str| s.parse::<ScreenName>().unwrap();
         assert!(name("HDMI-A-1").same_connector(&name("HDMI-1")));
         assert!(!name("HDMI-A-1").same_connector(&name("DP-1")));
+    }
+
+    #[test]
+    fn a_usb_sound_card_is_the_same_after_a_new_index_or_profile() {
+        let name = |s: &str| s.parse::<SourceName>().unwrap();
+        let mic = name("alsa_input.usb-Shure_Inc_MV5C-00.mono-fallback");
+        assert!(mic.same_usb_device(&name("alsa_input.usb-Shure_Inc_MV5C-01.analog-stereo")));
+        // Dots in the device's own name do not confuse it.
+        let cam = name("alsa_input.usb-Sonix_Co.__Ltd._Cam_SN1-02.analog-stereo");
+        assert!(cam.same_usb_device(&name(
+            "alsa_input.usb-Sonix_Co.__Ltd._Cam_SN1-03.mono-fallback"
+        )));
+        assert!(!mic.same_usb_device(&name("alsa_input.usb-Other_Mic-00.mono-fallback")));
+        // Only USB devices are told apart this way.
+        let pci = name("alsa_input.pci-0000_65_00.6.HiFi__Mic1__source");
+        assert!(!pci.same_usb_device(&pci));
     }
 
     #[test]

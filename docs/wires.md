@@ -91,3 +91,9 @@ flowchart TD
 Audio streams are pinned to their device (`PA_STREAM_DONT_MOVE`), so unplugging a
 device fails the wire instead of silently switching to another one. See
 [decision 1](decisions/0001-pin-audio-streams-to-their-device.md).
+
+A USB sound card can come back under another name: the sound server numbers it
+again (`-00` to `-01`) or picks another profile (`mono-fallback` to
+`analog-stereo`). When a wire's device is not listed and exactly one listed
+device has the same USB name apart from those two parts, the wire is moved to it
+(`model::pinned`), so the wire does not stay red next to a second, unwired card.

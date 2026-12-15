@@ -610,8 +610,42 @@ pub fn pinned(route: &Route, snapshot: &Snapshot) -> Option<Route> {
             .find(|d| d.node == *old && d.port != *old)
             .map(|d| d.port.clone())
     };
+    // A USB sound card that came back with another index or profile. Only when
+    // exactly one present device fits, since another wire may use its twin.
+    let input = |old: &SourceName| {
+        let inputs = &snapshot.local.inputs;
+        let mut same = inputs.iter().filter(|d| d.name.same_usb_device(old));
+        let found = same.next()?;
+        (same.next().is_none() && !inputs.iter().any(|d| d.name == *old))
+            .then(|| found.name.clone())
+    };
+    let output = |old: &SinkName| {
+        let outputs = &snapshot.local.outputs;
+        let mut same = outputs.iter().filter(|d| d.name.same_usb_device(old));
+        let found = same.next()?;
+        (same.next().is_none() && !outputs.iter().any(|d| d.name == *old))
+            .then(|| found.name.clone())
+    };
     let (local, remote) = (&snapshot.local, &snapshot.remote);
     Some(match route {
+        Route::SendInput { input: old } => Route::SendInput { input: input(old)? },
+        Route::Monitor { input: i, play_on } => {
+            let (new_in, new_out) = (input(i), output(play_on));
+            if new_in.is_none() && new_out.is_none() {
+                return None;
+            }
+            Route::Monitor {
+                input: new_in.unwrap_or_else(|| i.clone()),
+                play_on: new_out.unwrap_or_else(|| play_on.clone()),
+            }
+        }
+        Route::ReceiveNewSpeaker { play_on } => Route::ReceiveNewSpeaker {
+            play_on: output(play_on)?,
+        },
+        Route::MirrorOutput { remote, play_on } => Route::MirrorOutput {
+            remote: remote.clone(),
+            play_on: output(play_on)?,
+        },
         Route::SendVideo { source, target } => Route::SendVideo {
             source: video(local, source)?,
             target: *target,
@@ -734,7 +768,7 @@ pub fn consequence(route: &Route, snapshot: &Snapshot) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::devices::AudioInput;
+    use crate::devices::{AudioInput, AudioOutput};
 
     fn mic() -> End {
         End::From(Outlet::LocalInput("mic".parse().unwrap()))
@@ -866,6 +900,50 @@ mod tests {
         assert_eq!(pinned(&stable, &snapshot), None);
         // Nothing is known about a port that is not plugged in.
         assert_eq!(pinned(&numbered, &Snapshot::default()), None);
+    }
+
+    #[test]
+    fn a_usb_microphone_that_came_back_renamed_keeps_its_wire() {
+        let input = |name: &str| AudioInput {
+            name: name.parse().unwrap(),
+            label: "Shure".into(),
+            usb: None,
+        };
+        let send = |name: &str| Route::SendInput {
+            input: name.parse().unwrap(),
+        };
+        let old = "alsa_input.usb-Shure_MV5C-00.mono-fallback";
+        let new = "alsa_input.usb-Shure_MV5C-01.analog-stereo";
+        let mut snapshot = Snapshot::default();
+        snapshot.local.inputs = vec![input(new)];
+        assert_eq!(pinned(&send(old), &snapshot), Some(send(new)));
+        // Nothing to do while the device is still there under its old name.
+        snapshot.local.inputs.push(input(old));
+        assert_eq!(pinned(&send(old), &snapshot), None);
+        // Two candidates: not for us to guess.
+        snapshot.local.inputs = vec![
+            input(new),
+            input("alsa_input.usb-Shure_MV5C-02.mono-fallback"),
+        ];
+        assert_eq!(pinned(&send(old), &snapshot), None);
+    }
+
+    #[test]
+    fn a_usb_speaker_that_came_back_renamed_keeps_its_wire() {
+        let output = |name: &str| AudioOutput {
+            name: name.parse().unwrap(),
+            label: "Bar".into(),
+            monitor: format!("{name}.monitor").parse().unwrap(),
+        };
+        let play = |name: &str| Route::ReceiveNewSpeaker {
+            play_on: name.parse().unwrap(),
+        };
+        let mut snapshot = Snapshot::default();
+        snapshot.local.outputs = vec![output("alsa_output.usb-Bar-01.analog-stereo")];
+        assert_eq!(
+            pinned(&play("alsa_output.usb-Bar-00.analog-stereo"), &snapshot),
+            Some(play("alsa_output.usb-Bar-01.analog-stereo"))
+        );
     }
 
     #[test]
