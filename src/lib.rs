@@ -24,6 +24,7 @@ pub mod pulse;
 pub mod relay;
 pub mod remote;
 pub mod serial;
+pub mod spectrogram;
 pub mod ssh;
 pub mod stats;
 pub mod ui;
