@@ -71,7 +71,7 @@ flowchart LR
 recorder, video from an encoder of its own or, if a running wire already has the
 camera open, from that wire's `Tap`. It notes when each device first delivered
 something, and packages the files with `ffmpeg` on stop so their timelines share
-a start.
+a start. Video and audio together are then also copied into one `merged.mkv`.
 
 ## Serial
 

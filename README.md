@@ -198,6 +198,10 @@ camera or screen and a `.flac` for every audio device. They share a clock: audio
 is padded with silence back to the moment you pressed Start, and a camera that
 took a while to start has that delay in its timestamps.
 
+If you recorded both video and audio, the folder also gets a `merged.mkv` with
+all of it in one file, each device as a track of its own. Most players play the
+first audio track and let you switch to the others.
+
 A camera that is on a running wire is recorded from the wire, so there is no need
 to stop it, at the wire's quality. If that wire restarts, the recording of that
 camera ends there. A device that can't be recorded is named in a message, and the
