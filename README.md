@@ -187,6 +187,23 @@ to keep everything the device says, with the time on each line. It all goes to
 `~/Videos/patchbay` on this computer, whichever way the wire runs. If a wire
 restarts while recording, the recording ends there and stays as a `.ts` file.
 
+## Recording several devices at once
+
+Press **Record** at the top of the window, tick what you want (cameras, screens,
+microphones, what a speaker is playing), and press **Start recording**. Press
+**Stop recording** when you're done.
+
+Each recording is a folder in `~/Videos/patchbay`, with an `.mkv` for every
+camera or screen and a `.flac` for every audio device. They share a clock: audio
+is padded with silence back to the moment you pressed Start, and a camera that
+took a while to start has that delay in its timestamps.
+
+A camera that is on a running wire is recorded from the wire, so there is no need
+to stop it, at the wire's quality. If that wire restarts, the recording of that
+camera ends there. A device that can't be recorded is named in a message, and the
+others carry on. Recording needs `ffmpeg`, and only covers this computer's
+devices.
+
 ## Muting
 
 Select a wire and tick **Mute**, or **Hide picture** for video. The wire turns

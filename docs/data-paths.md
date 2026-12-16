@@ -65,6 +65,14 @@ flowchart LR
 - Screens are captured by `wf-recorder` (wlroots), GStreamer through PipeWire
   (GNOME) or `xrandr` and X11 grab; see `src/linux/screen/`.
 
+### Recording several devices
+
+`recording.rs` writes each chosen device to its own file: audio straight from a
+recorder, video from an encoder of its own or, if a running wire already has the
+camera open, from that wire's `Tap`. It notes when each device first delivered
+something, and packages the files with `ffmpeg` on stop so their timelines share
+a start.
+
 ## Serial
 
 A small script on each side joins the real port to a pseudo-terminal, and bytes

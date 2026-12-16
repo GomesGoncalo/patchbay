@@ -39,10 +39,12 @@ use crate::video::pipeline::Quality;
 mod bar;
 mod board;
 mod devices;
+mod record;
 mod setup;
 mod spectrogram;
 
 use bar::Bar;
+use record::RecordControls;
 
 const CLICK_TOLERANCE: f64 = 10.0;
 
@@ -77,6 +79,8 @@ struct State {
     show_hidden: [bool; 2],
     /// At most one device is being looked at.
     preview: Option<Preview>,
+    /// Devices being recorded to files.
+    recording: record::Recording,
     /// Set until the connection asked for on startup has been made.
     connect_when_ready: bool,
     /// For saving what goes through running wires.
@@ -119,6 +123,7 @@ struct Widgets {
     add_virtual: [[gtk::Button; 2]; 2],
     canvas: gtk::DrawingArea,
     bar: Bar,
+    record: RecordControls,
 }
 
 #[derive(Clone)]
@@ -251,6 +256,9 @@ impl App {
         load.set_tooltip_text(Some("Load a setup from a file"));
         header.pack_end(&save);
         header.pack_end(&load);
+        let record = RecordControls::new();
+        header.pack_end(&record.choose);
+        header.pack_end(&record.stop);
 
         let (here_pane, there_pane) = (column("This computer"), column("Other computer"));
         let (here_column, here, here_hint, unhide_here) = (
@@ -327,6 +335,7 @@ impl App {
                 show_hidden: [false; 2],
                 controller: Some(controller),
                 preview: None,
+                recording: record::Recording::default(),
                 connect_when_ready,
                 taps,
                 meter: Meter::default(),
@@ -348,6 +357,7 @@ impl App {
                 add_virtual,
                 canvas,
                 bar,
+                record,
             },
         };
         app.widgets
@@ -498,6 +508,7 @@ impl App {
             .connect_clicked(move |_| app.toggle_preview());
 
         self.connect_spectrogram();
+        self.connect_recording();
 
         let app = self.clone();
         self.widgets
@@ -630,6 +641,7 @@ impl App {
                 app.connect_on_start_if_due();
             }
             app.update_preview();
+            app.update_recording();
             // Card positions are only known after layout, so keep redrawing.
             app.widgets.canvas.queue_draw();
             glib::ControlFlow::Continue
@@ -637,6 +649,11 @@ impl App {
 
         let app = self.clone();
         self.widgets.window.connect_close_request(move |_| {
+            // Closing now would leave the files unfinished.
+            if app.state.borrow().recording.is_busy() {
+                app.toast("Stop the recording first, and wait for it to be saved");
+                return glib::Propagation::Stop;
+            }
             let (controller, connecting) = {
                 let mut state = app.state.borrow_mut();
                 let connecting = state.snapshot.connection == Connection::Connecting;
