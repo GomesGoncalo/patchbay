@@ -1,0 +1,78 @@
+//! Needs `ffmpeg`, and no devices: the camera and microphone are made up.
+//! `cargo test --test recording_end_to_end -- --ignored`
+
+#![allow(clippy::unwrap_used)]
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+use std::thread;
+use std::time::Duration;
+
+use patchbay::recording::{Input, Session};
+use patchbay::relay::Recorder;
+
+/// Audio at its real speed.
+struct Microphone;
+
+impl Recorder for Microphone {
+    fn read(&mut self, buf: &mut [u8]) -> Result<(), String> {
+        thread::sleep(Duration::from_millis(10));
+        buf.fill(7);
+        Ok(())
+    }
+}
+
+/// A camera that takes two seconds to produce its first frame.
+fn slow_camera() -> Command {
+    let mut command = Command::new("sh");
+    command.args([
+        "-c",
+        "sleep 2; exec ffmpeg -hide_banner -loglevel error -nostdin -re \
+         -f lavfi -i testsrc=size=320x240:rate=30 \
+         -c:v libx264 -preset ultrafast -tune zerolatency -pix_fmt yuv420p -g 30 -f mpegts -",
+    ]);
+    command
+}
+
+fn probe(path: &Path, entry: &str) -> f64 {
+    let output = Command::new("ffprobe")
+        .args(["-v", "error", "-of", "csv=p=0", "-show_entries", entry])
+        .arg(path)
+        .output()
+        .unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    text.trim().trim_end_matches(',').parse().unwrap()
+}
+
+#[test]
+#[ignore = "needs ffmpeg"]
+fn devices_that_start_at_different_times_share_a_clock() {
+    let parent = std::env::temp_dir().join(format!("patchbay-recording-{}", std::process::id()));
+    let inputs = vec![
+        ("Camera".to_owned(), Input::encoder(|| Ok(slow_camera()))),
+        ("Microphone".to_owned(), Input::audio(|| Ok(Microphone))),
+    ];
+    let session = Session::start_in(&parent, inputs).unwrap();
+    thread::sleep(Duration::from_secs(7));
+    assert_eq!(session.problems(), []);
+    let outcome = session.finish();
+    assert_eq!(outcome.failed, []);
+
+    let video = outcome.directory.join("Camera.mkv");
+    let audio = outcome.directory.join("Microphone.flac");
+    assert_eq!(outcome.saved, [video.clone(), audio.clone()]);
+    assert_eq!(fs::read_dir(&outcome.directory).unwrap().count(), 2);
+
+    let video_starts = probe(&video, "format=start_time");
+    let audio_length = probe(&audio, "format=duration");
+    fs::remove_dir_all(parent).unwrap();
+    assert!(
+        (1.8..3.5).contains(&video_starts),
+        "video at {video_starts}"
+    );
+    assert!(
+        (6.3..8.0).contains(&audio_length),
+        "audio for {audio_length}"
+    );
+}
