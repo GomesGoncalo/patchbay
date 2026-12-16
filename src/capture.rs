@@ -24,6 +24,23 @@ struct State {
     recent: VecDeque<u8>,
     total: u64,
     recording: Option<(Box<dyn Write + Send>, PathBuf)>,
+    /// Others that are being shown what passes, by the number they were given.
+    attached: Vec<(u64, Box<dyn Write + Send>)>,
+    next_attached: u64,
+}
+
+/// Something being shown what passes through a tap. Dropping it stops that.
+pub struct Attached {
+    tap: Weak<Tap>,
+    number: u64,
+}
+
+impl Drop for Attached {
+    fn drop(&mut self) {
+        if let Some(tap) = self.tap.upgrade() {
+            tap.lock().attached.retain(|(n, _)| *n != self.number);
+        }
+    }
 }
 
 /// Watches the data of one running wire.
@@ -46,6 +63,22 @@ impl Tap {
         {
             // Probably a full disk. The wire matters more than the recording.
             state.recording = None;
+        }
+        state
+            .attached
+            .retain_mut(|(_, sink)| sink.write_all(data).is_ok());
+    }
+
+    /// Also writes everything from now on into `sink`, until what is returned
+    /// is dropped. Independent of [`Tap::record`] and of other sinks.
+    pub fn attach(self: &Arc<Self>, sink: impl Write + Send + 'static) -> Attached {
+        let mut state = self.lock();
+        let number = state.next_attached;
+        state.next_attached += 1;
+        state.attached.push((number, Box::new(sink)));
+        Attached {
+            tap: Arc::downgrade(self),
+            number,
         }
     }
 
@@ -291,6 +324,23 @@ mod tests {
         assert_eq!(tap.recent(), b"before during after");
         assert_eq!(tap.total(), 19);
         assert_eq!(tap.stop(), None);
+    }
+
+    #[test]
+    fn attached_sinks_are_independent_of_each_other_and_of_recording() {
+        let tap = Arc::new(Tap::default());
+        let (file, first, second) = (Shared::default(), Shared::default(), Shared::default());
+        tap.record(file.clone(), "x".into());
+        let one = tap.attach(first.clone());
+        tap.feed(b"a");
+        let _two = tap.attach(second.clone());
+        tap.feed(b"b");
+        drop(one);
+        tap.stop();
+        tap.feed(b"c");
+        assert_eq!(file.text(), "ab");
+        assert_eq!(first.text(), "ab");
+        assert_eq!(second.text(), "bc");
     }
 
     #[test]
