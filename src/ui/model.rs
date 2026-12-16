@@ -6,6 +6,7 @@ use crate::domain::{SinkName, SourceName, VideoNode, VideoSource, VideoTarget};
 use crate::pipeline::{Direction, Incompatible, Inlet, Kind, Outlet, Pipeline, Route};
 use crate::prefs::{DeviceId, DevicePrefs, SectionId};
 use crate::preview::Source;
+use crate::relay::Status;
 use crate::serial::SerialPort;
 
 /// Which column something is in.
@@ -832,6 +833,49 @@ pub fn listenable(end: &End, snapshot: &Snapshot) -> Option<Source> {
     }
 }
 
+/// Something on this computer that can be recorded to a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Recordable {
+    Audio(SourceName),
+    Video(VideoSource),
+}
+
+/// What can be recorded here, with what each is called, in the order of the
+/// cards. Hidden devices are left out, like their cards.
+pub fn recordable(
+    snapshot: &Snapshot,
+    pipeline: &Pipeline,
+    prefs: &DevicePrefs,
+) -> Vec<(Recordable, String)> {
+    let shown = column(Side::Here, snapshot, pipeline, prefs, false);
+    let ports = shown.sections.into_iter().flat_map(|(_, ports)| ports);
+    ports
+        .filter_map(|port| match port.end {
+            End::From(Outlet::LocalInput(input)) => Some((Recordable::Audio(input), port.title)),
+            End::From(Outlet::LocalVideo(source)) => Some((Recordable::Video(source), port.title)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The running wire that already has `source` open, if one does. A camera can
+/// only be opened once, so it has to be recorded from there. A wire with its
+/// picture hidden has let go of the camera.
+pub fn wire_showing<'a>(
+    source: &VideoSource,
+    snapshot: &Snapshot,
+    pipeline: &'a Pipeline,
+) -> Option<&'a Route> {
+    pipeline.routes().iter().find(|route| {
+        matches!(route, Route::SendVideo { source: sent, .. } if sent == source)
+            && !pipeline.settings(route).muted
+            && snapshot
+                .routes
+                .iter()
+                .any(|(r, status)| r == *route && *status == Status::Running)
+    })
+}
+
 /// Where the virtual port made by a serial wire can be opened.
 pub fn virtual_port_path(route: &Route) -> Option<String> {
     match route {
@@ -930,6 +974,51 @@ mod tests {
             },
             ..Snapshot::default()
         }
+    }
+
+    #[test]
+    fn inputs_can_be_recorded_unless_hidden() {
+        let mut snapshot = Snapshot::default();
+        for name in ["desk", "attic"] {
+            snapshot.local.inputs.push(AudioInput {
+                name: name.parse().unwrap(),
+                label: name.to_owned(),
+                usb: None,
+            });
+        }
+        let mut prefs = DevicePrefs::default();
+        let attic = End::From(Outlet::LocalInput("attic".parse().unwrap()));
+        prefs.set_hidden(attic.id(), true);
+        assert_eq!(
+            recordable(&snapshot, &Pipeline::default(), &prefs),
+            [(
+                Recordable::Audio("desk".parse().unwrap()),
+                "desk".to_owned()
+            )]
+        );
+    }
+
+    #[test]
+    fn a_camera_is_taken_from_its_wire_only_while_the_wire_has_it() {
+        let source: VideoSource = VideoSource::Camera("/dev/video0".parse().unwrap());
+        let route = Route::SendVideo {
+            source: source.clone(),
+            target: VideoTarget::Window,
+        };
+        let mut pipeline = Pipeline::default();
+        pipeline.add(route.clone()).unwrap();
+        let mut snapshot = Snapshot::default();
+        assert_eq!(wire_showing(&source, &snapshot, &pipeline), None);
+
+        snapshot.routes.push((route.clone(), Status::Running));
+        assert_eq!(wire_showing(&source, &snapshot, &pipeline), Some(&route));
+        let other = VideoSource::Camera("/dev/video2".parse().unwrap());
+        assert_eq!(wire_showing(&other, &snapshot, &pipeline), None);
+
+        let mut hidden = pipeline.settings(&route);
+        hidden.muted = true;
+        pipeline.set_settings(&route, hidden);
+        assert_eq!(wire_showing(&source, &snapshot, &pipeline), None);
     }
 
     #[test]

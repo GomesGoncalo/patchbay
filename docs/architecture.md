@@ -95,6 +95,7 @@ flowchart TB
         serial["serial.rs"]
         clipboard["clipboard.rs"]
         capture["capture.rs<br/>Tap: screenshots, clips, logs"]
+        recording["recording.rs<br/>several devices to files"]
         process["process.rs<br/>supervise child programs"]
     end
 
@@ -135,7 +136,7 @@ flowchart TB
 | Window and model | `src/ui/` | Cards for devices, wires between them, presets. `model.rs` decides what is shown without touching widgets, so it is testable. |
 | Controller | `controller.rs`, `engine.rs` | Turns the wires drawn into running routes, reconnects, retries failures. |
 | Connection | `ssh.rs`, `remote.rs`, `live.rs` | The SSH session, probing and cleaning up the other computer, building each route's carrier. |
-| Carriers | `audio.rs`, `video/`, `serial.rs`, `clipboard.rs` | Move audio, video, serial data and the clipboard. `capture.rs` lets a wire be recorded. |
+| Carriers | `audio.rs`, `video/`, `serial.rs`, `clipboard.rs` | Move audio, video, serial data and the clipboard. `capture.rs` lets a wire be recorded, and `recording.rs` records several devices at once. |
 | This computer | `platform/` | Traits (`AudioHost`, `VideoHost`, `SerialHost`, `ClipboardHost`, `SystemHost`): audio, camera, screen and serial access, the commands that encode, decode and bridge them, and where files and sockets go. |
 | Linux conventions | `linux/` | `pactl`, udev links and screen scripts, used here on Linux and on the other computer always. |
 
@@ -207,6 +208,7 @@ get threads of their own so that a poor connection cannot stall commands.
 | Device names, hidden devices, collapsed groups | `~/.config/patchbay/devices.json` | `prefs.rs` |
 | Log (connections, wire failures, never the data) | `~/.local/state/patchbay/patchbay.log` | `log.rs` |
 | Screenshots, clips, serial logs | `~/Videos/patchbay` | `capture.rs` |
+| Recordings of several devices | `~/Videos/patchbay/<date and time>/` | `recording.rs` |
 
 Setups and device preferences are separate, so loading a preset leaves your device
 names alone. Config files are parsed back into the same validated types, and a
