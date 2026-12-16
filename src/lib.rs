@@ -21,6 +21,7 @@ pub mod presets;
 pub mod preview;
 pub mod process;
 pub mod pulse;
+pub mod recording;
 pub mod relay;
 pub mod remote;
 pub mod serial;
