@@ -266,6 +266,10 @@ impl Link for SshLink {
         self.session.check()
     }
 
+    fn audio_server(&self) -> Option<AudioServer> {
+        Some(self.session.audio_server())
+    }
+
     fn scan(&self) -> Scan {
         let video = self.engine.backend().video.clone();
         let serial = self.engine.backend().serial.clone();

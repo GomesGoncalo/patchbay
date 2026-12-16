@@ -5,6 +5,7 @@ use crate::devices::{Place, Virtual, VirtualKind, Virtuals};
 use crate::domain::{SinkName, SourceName, VideoNode, VideoSource, VideoTarget};
 use crate::pipeline::{Direction, Incompatible, Inlet, Kind, Outlet, Pipeline, Route};
 use crate::prefs::{DeviceId, DevicePrefs, SectionId};
+use crate::preview::Source;
 use crate::serial::SerialPort;
 
 /// Which column something is in.
@@ -811,17 +812,21 @@ pub fn companion_audio(route: &Route, snapshot: &Snapshot, pipeline: &Pipeline) 
 
 /// What to record to hear what goes through an audio card, if it can be heard:
 /// an input itself, or what an output is playing.
-pub fn listenable(end: &End, snapshot: &Snapshot) -> Option<SourceName> {
+pub fn listenable(end: &End, snapshot: &Snapshot) -> Option<Source> {
+    let monitor_of = |sink: &SinkName, on: &Inventory| {
+        let output = on
+            .outputs
+            .iter()
+            .chain(&on.microphones)
+            .find(|device| device.name == *sink)?;
+        Some(output.monitor.clone())
+    };
     match end {
-        End::From(Outlet::LocalInput(input)) => Some(input.clone()),
-        End::To(Inlet::LocalOutput(sink)) => {
-            let here = &snapshot.local;
-            let output = here
-                .outputs
-                .iter()
-                .chain(&here.microphones)
-                .find(|device| device.name == *sink)?;
-            Some(output.monitor.clone())
+        End::From(Outlet::LocalInput(input)) => Some(Source::Here(input.clone())),
+        End::To(Inlet::LocalOutput(sink)) => monitor_of(sink, &snapshot.local).map(Source::Here),
+        End::From(Outlet::RemoteOutput(sink)) | End::To(Inlet::RemoteMic(sink)) => {
+            let server = snapshot.remote_audio.clone()?;
+            Some(Source::There(server, monitor_of(sink, &snapshot.remote)?))
         }
         _ => None,
     }
@@ -907,6 +912,7 @@ pub fn consequence(route: &Route, snapshot: &Snapshot) -> String {
 mod tests {
     use super::*;
     use crate::devices::{AudioInput, AudioOutput};
+    use crate::linux::pactl::AudioServer;
 
     fn mic() -> End {
         End::From(Outlet::LocalInput("mic".parse().unwrap()))
@@ -930,7 +936,10 @@ mod tests {
     fn an_input_is_listened_to_directly() {
         let input: SourceName = "mic".parse().unwrap();
         let end = End::From(Outlet::LocalInput(input.clone()));
-        assert_eq!(listenable(&end, &Snapshot::default()), Some(input));
+        assert_eq!(
+            listenable(&end, &Snapshot::default()),
+            Some(Source::Here(input))
+        );
     }
 
     #[test]
@@ -944,7 +953,7 @@ mod tests {
         let end = End::To(Inlet::LocalOutput("speakers".parse().unwrap()));
         assert_eq!(
             listenable(&end, &snapshot),
-            Some("speakers.monitor".parse().unwrap())
+            Some(Source::Here("speakers.monitor".parse().unwrap()))
         );
     }
 
@@ -959,8 +968,29 @@ mod tests {
         let end = End::To(Inlet::LocalOutput(device.sink_name().parse().unwrap()));
         assert_eq!(
             listenable(&end, &snapshot),
-            Some(device.source_name().parse().unwrap())
+            Some(Source::Here(device.source_name().parse().unwrap()))
         );
+    }
+
+    #[test]
+    fn an_output_over_there_is_listened_to_on_its_own_server() {
+        let server = AudioServer::Socket("/run/forwarded".into());
+        let mut snapshot = Snapshot {
+            remote_audio: Some(server.clone()),
+            ..Snapshot::default()
+        };
+        snapshot.remote.outputs.push(AudioOutput {
+            name: "speakers".parse().unwrap(),
+            label: "Speakers".into(),
+            monitor: "speakers.monitor".parse().unwrap(),
+        });
+        let end = End::From(Outlet::RemoteOutput("speakers".parse().unwrap()));
+        assert_eq!(
+            listenable(&end, &snapshot),
+            Some(Source::There(server, "speakers.monitor".parse().unwrap()))
+        );
+        snapshot.remote_audio = None;
+        assert_eq!(listenable(&end, &snapshot), None);
     }
 
     #[test]

@@ -3,7 +3,7 @@
 use super::*;
 
 enum Previewable {
-    Audio(SourceName),
+    Audio(Source),
     Camera(CapturePath),
 }
 

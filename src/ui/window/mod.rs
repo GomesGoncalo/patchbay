@@ -22,7 +22,7 @@ use crate::capture::{self, Tap, Taps};
 use crate::config::{self, Config};
 use crate::controller::{Command, Connection, Controller, Inventory, Snapshot};
 use crate::devices::{Place, VirtualKind};
-use crate::domain::{CapturePath, SourceName, SshHost, VideoSource};
+use crate::domain::{CapturePath, SshHost, VideoSource};
 use crate::live::SshConnector;
 use crate::log;
 use crate::pipeline::{
@@ -30,7 +30,7 @@ use crate::pipeline::{
 };
 use crate::prefs::{DevicePrefs, Nickname};
 use crate::presets::Presets;
-use crate::preview::{Listening, Watching};
+use crate::preview::{Listening, Source, Watching};
 use crate::relay::Status;
 use crate::serial::Baud;
 use crate::stats::{self, Meter};

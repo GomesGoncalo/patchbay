@@ -13,7 +13,7 @@ use patchbay::engine::Engine;
 use patchbay::linux::pactl::{self, AudioServer, Label, Pactl};
 use patchbay::pipeline::{Pipeline, Route};
 use patchbay::platform::{AudioHost, Current};
-use patchbay::preview::Listening;
+use patchbay::preview::{Listening, Source};
 use patchbay::pulse::{PulsePlayer, PulseRecorder};
 use patchbay::relay::{Player, Recorder, Relay, Status, Timing};
 use patchbay::virtuals::Shared;
@@ -120,6 +120,20 @@ fn every_kind_of_audio_wire_runs_and_cleans_up() {
 #[test]
 #[ignore = "needs an audio server"]
 fn the_level_meter_hears_a_tone() {
+    listening_hears_a_tone(Source::Here);
+}
+
+/// The other computer's sound arrives through a forwarded socket, which to
+/// patchbay looks the same as this computer's own.
+#[test]
+#[ignore = "needs an audio server"]
+fn a_tone_is_heard_through_a_server_socket() {
+    let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap();
+    let socket = AudioServer::Socket(format!("{runtime}/pulse/native").into());
+    listening_hears_a_tone(|name| Source::There(socket, name));
+}
+
+fn listening_hears_a_tone(source: impl FnOnce(patchbay::domain::SourceName) -> Source) {
     let server = AudioServer::Local;
     let session = SessionId(std::process::id().wrapping_add(2));
     let speaker = pactl::create_speaker(&server, session, 0, &Label::new("meter test")).unwrap();
@@ -129,19 +143,23 @@ fn the_level_meter_hears_a_tone() {
         .trim_end_matches(".monitor")
         .parse()
         .unwrap();
-    let listening = Listening::start(speaker.monitor.clone());
+    let listening = Listening::start(source(speaker.monitor.clone()));
     let mut app = PulsePlayer::open(&server, &sink).unwrap();
 
     let tone = tone();
     let mut loudest: f64 = 0.0;
+    let mut brightest = 0;
     let deadline = Instant::now() + Duration::from_secs(5);
-    while loudest < 0.5 && Instant::now() < deadline {
+    while (loudest < 0.5 || brightest <= 128) && Instant::now() < deadline {
         app.write(&tone).unwrap();
         loudest = loudest.max(listening.level().unwrap());
+        brightest = listening
+            .spectrogram(|columns| columns.iter().flatten().copied().fold(brightest, u8::max));
     }
 
     drop((listening, app));
     speaker.remove(&server).unwrap();
+    assert!(brightest > 128, "spectrogram only reached {brightest}");
     // The tone is at -12 dB, which is 0.8 of the way up the meter.
     assert!(loudest > 0.5, "meter only reached {loudest}");
 }
