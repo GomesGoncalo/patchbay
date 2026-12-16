@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use patchbay::recording::{Input, Session};
 use patchbay::relay::Recorder;
+use patchbay::video::pipeline::VideoPipe;
 
 /// Audio at its real speed.
 struct Microphone;
@@ -75,4 +76,54 @@ fn devices_that_start_at_different_times_share_a_clock() {
         (6.3..8.0).contains(&audio_length),
         "audio for {audio_length}"
     );
+}
+
+#[test]
+#[ignore = "needs ffmpeg"]
+fn a_camera_on_a_wire_is_recorded_without_disturbing_the_wire() {
+    let mut camera = Command::new("ffmpeg");
+    camera.args([
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-nostdin",
+        "-re",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc=size=320x240:rate=30",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-tune",
+        "zerolatency",
+        "-pix_fmt",
+        "yuv420p",
+        "-g",
+        "30",
+        "-f",
+        "mpegts",
+        "-",
+    ]);
+    let mut far_side = Command::new("sh");
+    far_side.args(["-c", "exec cat >/dev/null"]);
+    let wire = VideoPipe::start(camera, far_side).unwrap();
+    // Join well after the stream began, between two keyframes.
+    thread::sleep(Duration::from_millis(2500));
+
+    let parent = std::env::temp_dir().join(format!("patchbay-wire-{}", std::process::id()));
+    let input = Input::Wire(wire.tap().clone());
+    let session = Session::start_in(&parent, vec![("Camera".to_owned(), input)]).unwrap();
+    thread::sleep(Duration::from_secs(5));
+    let outcome = session.finish();
+    assert_eq!(outcome.failed, []);
+
+    let length = probe(&outcome.directory.join("Camera.mkv"), "format=duration");
+    let before = wire.tap().total();
+    thread::sleep(Duration::from_secs(2));
+    let after = wire.tap().total();
+    fs::remove_dir_all(parent).unwrap();
+    assert!(length > 2.5, "only {length} s were recorded");
+    assert!(after > before, "the wire stopped carrying video");
 }
