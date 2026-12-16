@@ -5,7 +5,8 @@
 //! samples for audio, MPEG-TS for video. Devices take different times to start,
 //! so stopping turns these into files whose timelines all begin at the moment
 //! the recording did: audio is padded with silence up to its first sample, and
-//! video is stamped with when its first data arrived.
+//! video is stamped with when its first data arrived. If there is both video
+//! and audio, they are also put together in one file.
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -288,6 +289,7 @@ impl Session {
             saved: Vec::new(),
             failed: Vec::new(),
         };
+        let mut packaged = Vec::new();
         for track in self.tracks {
             let (arrived, failure) = {
                 let state = track.shared.lock();
@@ -302,8 +304,18 @@ impl Session {
             };
             let offset = first.saturating_duration_since(self.started);
             match package(track.kind, &track.raw, offset) {
-                Ok(path) => outcome.saved.push(path),
+                Ok(path) => packaged.push((track.kind, path)),
                 Err(e) => outcome.failed.push((track.name, e)),
+            }
+        }
+        outcome
+            .saved
+            .extend(packaged.iter().map(|(_, path)| path.clone()));
+        let has = |kind| packaged.iter().any(|(k, _)| *k == kind);
+        if has(Kind::Video) && has(Kind::Audio) {
+            match merge(&outcome.directory, packaged) {
+                Ok(path) => outcome.saved.push(path),
+                Err(e) => outcome.failed.push(("The merged file".to_owned(), e)),
             }
         }
         outcome
@@ -407,6 +419,53 @@ fn package(kind: Kind, raw: &Path, offset: Duration) -> Result<PathBuf, String> 
     // Leaving both behind would only be clutter.
     let _ = fs::remove_file(raw);
     Ok(path)
+}
+
+/// Puts the files of a recording together in one, as separate tracks with the
+/// video first, without re-encoding anything.
+fn merge(directory: &Path, mut files: Vec<(Kind, PathBuf)>) -> Result<PathBuf, String> {
+    // A stable sort, so devices otherwise stay in the order they were chosen.
+    files.sort_by_key(|(kind, _)| *kind != Kind::Video);
+    // A device may itself be called "merged".
+    let mut path = directory.join("merged.mkv");
+    let mut number = 2;
+    while path.exists() {
+        path = directory.join(format!("merged-{number}.mkv"));
+        number += 1;
+    }
+    let mut ffmpeg = Command::new("ffmpeg");
+    // Without -copyts every input is moved to start at zero, which would undo
+    // the offsets that line the devices up.
+    ffmpeg.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-copyts"]);
+    for (_, file) in &files {
+        ffmpeg.arg("-i").arg(file);
+    }
+    for (index, (_, file)) in files.iter().enumerate() {
+        ffmpeg.arg("-map").arg(index.to_string());
+        if let Some(device) = file.file_stem() {
+            let mut title = std::ffi::OsString::from("title=");
+            title.push(device);
+            ffmpeg.arg(format!("-metadata:s:{index}")).arg(title);
+        }
+    }
+    let output = ffmpeg
+        .args(["-c", "copy"])
+        .arg(&path)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("cannot start ffmpeg: {e}"))?;
+    if output.status.success() {
+        return Ok(path);
+    }
+    // Half a file is worse than none; the separate ones are all there.
+    let _ = fs::remove_file(&path);
+    let said = String::from_utf8_lossy(&output.stderr);
+    Err(said
+        .trim()
+        .lines()
+        .last()
+        .unwrap_or("ffmpeg failed")
+        .to_owned())
 }
 
 #[cfg(test)]

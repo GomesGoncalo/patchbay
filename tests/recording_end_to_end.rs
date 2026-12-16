@@ -46,6 +46,17 @@ fn probe(path: &Path, entry: &str) -> f64 {
     text.trim().trim_end_matches(',').parse().unwrap()
 }
 
+fn stream_start(path: &Path, stream: &str) -> f64 {
+    let output = Command::new("ffprobe")
+        .args(["-v", "error", "-of", "csv=p=0", "-select_streams", stream])
+        .args(["-show_entries", "stream=start_time"])
+        .arg(path)
+        .output()
+        .unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    text.trim().trim_end_matches(',').parse().unwrap()
+}
+
 #[test]
 #[ignore = "needs ffmpeg"]
 fn devices_that_start_at_different_times_share_a_clock() {
@@ -62,12 +73,26 @@ fn devices_that_start_at_different_times_share_a_clock() {
 
     let video = outcome.directory.join("Camera.mkv");
     let audio = outcome.directory.join("Microphone.flac");
-    assert_eq!(outcome.saved, [video.clone(), audio.clone()]);
-    assert_eq!(fs::read_dir(&outcome.directory).unwrap().count(), 2);
+    let merged = outcome.directory.join("merged.mkv");
+    assert_eq!(
+        outcome.saved,
+        [video.clone(), audio.clone(), merged.clone()]
+    );
+    assert_eq!(fs::read_dir(&outcome.directory).unwrap().count(), 3);
 
     let video_starts = probe(&video, "format=start_time");
     let audio_length = probe(&audio, "format=duration");
+    let merged_video_starts = stream_start(&merged, "v:0");
+    let merged_audio_starts = stream_start(&merged, "a:0");
     fs::remove_dir_all(parent).unwrap();
+    assert!(
+        (merged_video_starts - video_starts).abs() < 0.1,
+        "video at {video_starts} alone but {merged_video_starts} merged"
+    );
+    assert!(
+        merged_audio_starts.abs() < 0.1,
+        "audio at {merged_audio_starts}"
+    );
     assert!(
         (1.8..3.5).contains(&video_starts),
         "video at {video_starts}"
