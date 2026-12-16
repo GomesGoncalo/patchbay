@@ -6,8 +6,10 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::domain::{CapturePath, SourceName};
+use crate::linux::pactl::AudioServer;
 use crate::platform::{AudioHost, Current, VideoHost};
 use crate::process::Process;
+use crate::pulse::PulseRecorder;
 use crate::relay::{Player, Relay, Status, Timing};
 use crate::spectrogram::{Column, Spectrogram};
 
@@ -28,6 +30,13 @@ fn meter_position(peak: u16) -> f64 {
     const FLOOR_DB: f64 = -60.0;
     let decibels = 20.0 * (f64::from(peak) / f64::from(i16::MAX)).log10();
     ((decibels - FLOOR_DB) / -FLOOR_DB).clamp(0.0, 1.0)
+}
+
+/// Some audio that can be listened to, on either computer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    Here(SourceName),
+    There(AudioServer, SourceName),
 }
 
 /// What has been made of the audio so far.
@@ -62,14 +71,22 @@ pub struct Listening {
 }
 
 impl Listening {
-    pub fn start(input: SourceName) -> Self {
+    pub fn start(source: Source) -> Self {
         let heard = Arc::new(Mutex::new(Heard::default()));
         let analyser = Analyser(Arc::clone(&heard));
-        let relay = Relay::start(
-            Timing::default(),
-            move || Current::record_audio(&input),
-            move || Ok(analyser),
-        );
+        let player = move || Ok(analyser);
+        let relay = match source {
+            Source::Here(name) => Relay::start(
+                Timing::default(),
+                move || Current::record_audio(&name),
+                player,
+            ),
+            Source::There(server, name) => Relay::start(
+                Timing::default(),
+                move || PulseRecorder::open(&server, &name),
+                player,
+            ),
+        };
         Self { relay, heard }
     }
 

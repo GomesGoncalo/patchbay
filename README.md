@@ -109,7 +109,7 @@ They are made on the computer only while a wire uses them, and are saved with
 your setup.
 
 To check a device before wiring it, click its card. **Show spectrogram** on a
-microphone or speaker draws the last ten seconds of what it hears or plays
+microphone or speaker, on either computer, draws the last ten seconds of what it hears or plays
 (time to the right, pitch upwards, brighter is louder), with a level meter. A
 capture card's sound is a card of its own under **Audio**, so this works for that
 too. **Preview** opens a window for a camera on this computer (this needs

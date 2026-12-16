@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use crate::devices::{AudioInput, AudioOutput};
 use crate::domain::SshHost;
 use crate::engine::retry_delay;
+use crate::linux::pactl::AudioServer;
 use crate::log;
 use crate::pipeline::{Direction, Pipeline, Route};
 use crate::relay::Status;
@@ -48,6 +49,8 @@ pub struct Snapshot {
     pub local: Inventory,
     /// Empty unless connected.
     pub remote: Inventory,
+    /// How to reach the other computer's sound, while connected.
+    pub remote_audio: Option<AudioServer>,
     pub routes: Vec<(Route, Status)>,
     /// Totals of the working wires.
     pub counters: Vec<(Route, Counters)>,
@@ -89,6 +92,10 @@ pub trait Connector {
 pub trait Link {
     fn check(&mut self) -> Result<(), String>;
     fn scan(&self) -> Scan;
+    /// How to reach the other computer's sound, if it can be.
+    fn audio_server(&self) -> Option<AudioServer> {
+        None
+    }
     fn apply(&mut self, pipeline: &Pipeline);
     fn retry_failed(&mut self, now: Instant);
     fn routes(&self) -> Vec<(Route, Status)>;
@@ -203,6 +210,7 @@ impl<C: Connector> Core<C> {
 
     fn connected(&mut self, mut link: C::Link) {
         link.apply(&self.pipeline.only(|r| !stays_here(r)));
+        self.snapshot.remote_audio = link.audio_server();
         self.link = Some(link);
         self.reconnect = None;
         self.snapshot.connection = Connection::Connected;
@@ -215,6 +223,7 @@ impl<C: Connector> Core<C> {
         self.remote_scan = None;
         self.snapshot.connection = connection;
         self.snapshot.remote = Inventory::default();
+        self.snapshot.remote_audio = None;
         self.snapshot.routes = self.connector.local_routes();
     }
 

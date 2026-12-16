@@ -42,7 +42,8 @@ last of them; see [Wires](wires.md#virtual-speakers-and-microphones).
 A card's spectrogram and level meter (`preview.rs`) use the same relay, with a
 player that plays nothing and only measures: the peak for the meter, and an FFT
 every 20 ms for the spectrogram (`spectrogram.rs`). An output is listened to
-through its monitor source.
+through its monitor source, and one on the other computer through the
+forwarded socket, whose address the controller puts in the `Snapshot`.
 
 ## Video
 
