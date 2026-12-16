@@ -2,6 +2,11 @@
 
 use super::*;
 
+enum Previewable {
+    Audio(SourceName),
+    Camera(CapturePath),
+}
+
 /// The widgets of the bar. Most only show for the wires they apply to.
 #[derive(Clone)]
 pub(super) struct Bar {
@@ -27,6 +32,7 @@ pub(super) struct Bar {
     pub(super) hide: gtk::Button,
     pub(super) remove_device: gtk::Button,
     pub(super) level: gtk::LevelBar,
+    pub(super) spectrogram: gtk::DrawingArea,
     pub(super) preview: gtk::Button,
     pub(super) reverse: gtk::Button,
     pub(super) remove: gtk::Button,
@@ -147,6 +153,12 @@ impl Bar {
         }
         level.set_visible(false);
         footer.append(&level);
+        let spectrogram = gtk::DrawingArea::new();
+        spectrogram.set_content_height(180);
+        spectrogram.set_margin_top(8);
+        spectrogram.set_margin_start(16);
+        spectrogram.set_margin_end(16);
+        spectrogram.set_visible(false);
         let preview = gtk::Button::new();
         preview.set_visible(false);
         footer.append(&preview);
@@ -178,6 +190,7 @@ impl Bar {
         buffer_box.set_margin_start(16);
         buffer_box.set_margin_end(16);
         bottom.append(&info);
+        bottom.append(&spectrogram);
         bottom.append(&buffer_box);
         bottom.append(&footer);
         let widgets = Self {
@@ -203,6 +216,7 @@ impl Bar {
             hide,
             remove_device,
             level,
+            spectrogram,
             preview,
             reverse,
             remove,
@@ -387,15 +401,14 @@ impl App {
             });
     }
 
-    /// The device a preview would show: the picked card, if it is an input or
-    /// camera on this computer.
-    pub(super) fn previewable(state: &State) -> Option<&Outlet> {
-        match &state.picked {
-            Some(End::From(
-                outlet @ (Outlet::LocalInput(_) | Outlet::LocalVideo(VideoSource::Camera(_))),
-            )) => Some(outlet),
-            _ => None,
+    /// What a preview of the picked card would show, if it can have one: the
+    /// sound of an audio device, or a camera on this computer.
+    fn previewable(state: &State) -> Option<Previewable> {
+        let picked = state.picked.as_ref()?;
+        if let End::From(Outlet::LocalVideo(VideoSource::Camera(capture))) = picked {
+            return Some(Previewable::Camera(capture.clone()));
         }
+        model::listenable(picked, &state.snapshot).map(Previewable::Audio)
     }
 
     pub(super) fn toggle_preview(&self) {
@@ -405,13 +418,13 @@ impl App {
                 None
             } else {
                 match Self::previewable(&state) {
-                    Some(Outlet::LocalInput(input)) => {
-                        Some(Ok(Preview::Input(Listening::start(input.clone()))))
+                    Some(Previewable::Audio(source)) => {
+                        Some(Ok(Preview::Audio(Listening::start(source))))
                     }
-                    Some(Outlet::LocalVideo(VideoSource::Camera(capture))) => {
-                        Some(Watching::start(capture).map(Preview::Camera))
+                    Some(Previewable::Camera(capture)) => {
+                        Some(Watching::start(&capture).map(Preview::Camera))
                     }
-                    _ => None,
+                    None => None,
                 }
             }
         };
@@ -426,7 +439,7 @@ impl App {
     /// Moves the level meter, and notices a preview that has ended.
     pub(super) fn update_preview(&self) {
         let ended = match &self.state.borrow().preview {
-            Some(Preview::Input(listening)) => match listening.level() {
+            Some(Preview::Audio(listening)) => match listening.level() {
                 Ok(level) => {
                     self.widgets.bar.level.set_value(level);
                     return;
@@ -450,10 +463,10 @@ impl App {
     /// Shows the preview button for whatever can be previewed.
     pub(super) fn show_preview_controls(&self, state: &State) {
         let label = match (&state.preview, Self::previewable(state)) {
-            (Some(Preview::Input(_)), _) => Some("Stop meter"),
+            (Some(Preview::Audio(_)), _) => Some("Stop spectrogram"),
             (Some(Preview::Camera(_)), _) => Some("Close preview"),
-            (None, Some(Outlet::LocalInput(_))) => Some("Show level"),
-            (None, Some(Outlet::LocalVideo(_))) => Some("Preview"),
+            (None, Some(Previewable::Audio(_))) => Some("Show spectrogram"),
+            (None, Some(Previewable::Camera(_))) => Some("Preview"),
             _ => None,
         };
         self.widgets.bar.preview.set_visible(label.is_some());
@@ -461,10 +474,9 @@ impl App {
             .bar
             .preview
             .set_label(label.unwrap_or_default());
-        self.widgets
-            .bar
-            .level
-            .set_visible(matches!(state.preview, Some(Preview::Input(_))));
+        let listening = matches!(state.preview, Some(Preview::Audio(_)));
+        self.widgets.bar.level.set_visible(listening);
+        self.widgets.bar.spectrogram.set_visible(listening);
     }
 
     pub(super) fn companion_audio(&self) -> Option<Route> {

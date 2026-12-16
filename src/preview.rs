@@ -1,14 +1,15 @@
-//! A look at one of this computer's devices before wiring it: a level meter for
-//! an input, a window for a camera. Nothing is opened until asked for.
+//! A look at a device before wiring it: a level meter and a spectrogram for
+//! audio, a window for a camera. Nothing is opened until asked for.
 
+use std::collections::VecDeque;
 use std::process::Stdio;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::domain::{CapturePath, SourceName};
 use crate::platform::{AudioHost, Current, VideoHost};
 use crate::process::Process;
 use crate::relay::{Player, Relay, Status, Timing};
+use crate::spectrogram::{Column, Spectrogram};
 
 /// The loudest sample in a stretch of signed 16 bit audio.
 fn peak(audio: &[u8]) -> u16 {
@@ -29,40 +30,61 @@ fn meter_position(peak: u16) -> f64 {
     ((decibels - FLOOR_DB) / -FLOOR_DB).clamp(0.0, 1.0)
 }
 
-/// A "player" that only remembers how loud what it was given is.
-struct Meter(Arc<AtomicU16>);
+/// What has been made of the audio so far.
+#[derive(Default)]
+struct Heard {
+    /// The loudest sample since the meter was last read.
+    loudest: u16,
+    spectrogram: Spectrogram,
+}
 
-impl Player for Meter {
+fn lock(heard: &Mutex<Heard>) -> MutexGuard<'_, Heard> {
+    // Both fields are usable whatever a panicking thread left in them.
+    heard.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A "player" that only measures what it is given.
+struct Analyser(Arc<Mutex<Heard>>);
+
+impl Player for Analyser {
     fn write(&mut self, audio: &[u8]) -> Result<(), String> {
-        // Keep the loudest until the meter is read.
-        self.0.fetch_max(peak(audio), Ordering::Relaxed);
+        let mut heard = lock(&self.0);
+        heard.loudest = heard.loudest.max(peak(audio));
+        heard.spectrogram.push(audio);
         Ok(())
     }
 }
 
-/// Listening to an input. Dropping it stops.
+/// Listening to some audio. Dropping it stops.
 pub struct Listening {
     relay: Relay,
-    loudest: Arc<AtomicU16>,
+    heard: Arc<Mutex<Heard>>,
 }
 
 impl Listening {
     pub fn start(input: SourceName) -> Self {
-        let loudest = Arc::new(AtomicU16::new(0));
-        let meter = Meter(Arc::clone(&loudest));
+        let heard = Arc::new(Mutex::new(Heard::default()));
+        let analyser = Analyser(Arc::clone(&heard));
         let relay = Relay::start(
             Timing::default(),
             move || Current::record_audio(&input),
-            move || Ok(meter),
+            move || Ok(analyser),
         );
-        Self { relay, loudest }
+        Self { relay, heard }
+    }
+
+    /// Calls `look` with the spectrogram so far, oldest column first.
+    pub fn spectrogram<T>(&self, look: impl FnOnce(&VecDeque<Column>) -> T) -> T {
+        look(lock(&self.heard).spectrogram.columns())
     }
 
     /// The level since the last call, from 0 to 1, or why there is none.
     pub fn level(&self) -> Result<f64, String> {
         match self.relay.status() {
             Status::Failed(why) => Err(why),
-            _ => Ok(meter_position(self.loudest.swap(0, Ordering::Relaxed))),
+            _ => Ok(meter_position(std::mem::take(
+                &mut lock(&self.heard).loudest,
+            ))),
         }
     }
 }

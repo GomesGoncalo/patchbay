@@ -22,7 +22,7 @@ use crate::capture::{self, Tap, Taps};
 use crate::config::{self, Config};
 use crate::controller::{Command, Connection, Controller, Inventory, Snapshot};
 use crate::devices::{Place, VirtualKind};
-use crate::domain::{SshHost, VideoSource};
+use crate::domain::{CapturePath, SourceName, SshHost, VideoSource};
 use crate::live::SshConnector;
 use crate::log;
 use crate::pipeline::{
@@ -40,6 +40,7 @@ mod bar;
 mod board;
 mod devices;
 mod setup;
+mod spectrogram;
 
 use bar::Bar;
 
@@ -95,7 +96,7 @@ impl State {
 }
 
 enum Preview {
-    Input(Listening),
+    Audio(Listening),
     Camera(Watching),
 }
 
@@ -495,6 +496,8 @@ impl App {
             .bar
             .preview
             .connect_clicked(move |_| app.toggle_preview());
+
+        self.connect_spectrogram();
 
         let app = self.clone();
         self.widgets

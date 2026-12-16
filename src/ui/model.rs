@@ -809,6 +809,24 @@ pub fn companion_audio(route: &Route, snapshot: &Snapshot, pipeline: &Pipeline) 
     (!pipeline.routes().contains(&audio)).then_some(audio)
 }
 
+/// What to record to hear what goes through an audio card, if it can be heard:
+/// an input itself, or what an output is playing.
+pub fn listenable(end: &End, snapshot: &Snapshot) -> Option<SourceName> {
+    match end {
+        End::From(Outlet::LocalInput(input)) => Some(input.clone()),
+        End::To(Inlet::LocalOutput(sink)) => {
+            let here = &snapshot.local;
+            let output = here
+                .outputs
+                .iter()
+                .chain(&here.microphones)
+                .find(|device| device.name == *sink)?;
+            Some(output.monitor.clone())
+        }
+        _ => None,
+    }
+}
+
 /// Where the virtual port made by a serial wire can be opened.
 pub fn virtual_port_path(route: &Route) -> Option<String> {
     match route {
@@ -906,6 +924,51 @@ mod tests {
             },
             ..Snapshot::default()
         }
+    }
+
+    #[test]
+    fn an_input_is_listened_to_directly() {
+        let input: SourceName = "mic".parse().unwrap();
+        let end = End::From(Outlet::LocalInput(input.clone()));
+        assert_eq!(listenable(&end, &Snapshot::default()), Some(input));
+    }
+
+    #[test]
+    fn an_output_is_listened_to_through_its_monitor() {
+        let mut snapshot = Snapshot::default();
+        snapshot.local.outputs.push(AudioOutput {
+            name: "speakers".parse().unwrap(),
+            label: "Speakers".into(),
+            monitor: "speakers.monitor".parse().unwrap(),
+        });
+        let end = End::To(Inlet::LocalOutput("speakers".parse().unwrap()));
+        assert_eq!(
+            listenable(&end, &snapshot),
+            Some("speakers.monitor".parse().unwrap())
+        );
+    }
+
+    #[test]
+    fn a_virtual_microphone_is_listened_to_as_programs_hear_it() {
+        let device = Virtual {
+            id: 1,
+            kind: VirtualKind::Microphone,
+        };
+        let mut snapshot = Snapshot::default();
+        snapshot.local.microphones.extend(device.output());
+        let end = End::To(Inlet::LocalOutput(device.sink_name().parse().unwrap()));
+        assert_eq!(
+            listenable(&end, &snapshot),
+            Some(device.source_name().parse().unwrap())
+        );
+    }
+
+    #[test]
+    fn there_is_nothing_to_listen_to_on_an_unknown_output_or_a_clipboard() {
+        let gone = End::To(Inlet::LocalOutput("gone".parse().unwrap()));
+        assert_eq!(listenable(&gone, &Snapshot::default()), None);
+        let clipboard = End::From(Outlet::LocalClipboard);
+        assert_eq!(listenable(&clipboard, &Snapshot::default()), None);
     }
 
     #[test]

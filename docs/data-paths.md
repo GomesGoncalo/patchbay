@@ -39,6 +39,11 @@ so a meeting program does not switch to a different microphone.
 Virtual devices the user made are shared by their wires and last as long as the
 last of them; see [Wires](wires.md#virtual-speakers-and-microphones).
 
+A card's spectrogram and level meter (`preview.rs`) use the same relay, with a
+player that plays nothing and only measures: the peak for the meter, and an FFT
+every 20 ms for the spectrogram (`spectrogram.rs`). An output is listened to
+through its monitor source.
+
 ## Video
 
 Two `ffmpeg` processes joined by a pipe. Whichever one belongs on the other

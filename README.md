@@ -108,10 +108,13 @@ wires, with **Delete device**. You can make as many as you like.
 They are made on the computer only while a wire uses them, and are saved with
 your setup.
 
-To check a device before wiring it, click its card: **Show level** gives a meter
-for an input, and **Preview** opens a window for a camera on this computer (this
-needs `ffplay`). Nothing is opened until you ask, and the preview closes when you
-click a card again.
+To check a device before wiring it, click its card. **Show spectrogram** on a
+microphone or speaker draws the last ten seconds of what it hears or plays
+(time to the right, pitch upwards, brighter is louder), with a level meter. A
+capture card's sound is a card of its own under **Audio**, so this works for that
+too. **Preview** opens a window for a camera on this computer (this needs
+`ffplay`). Nothing is opened until you ask, and it stops when you click a card
+again.
 
 For text that stays sharp, select the wire and pick **Native** quality, which
 sends the screen at its own resolution. It uses about 20 Mbit/s, so it wants a
