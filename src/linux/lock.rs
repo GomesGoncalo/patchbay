@@ -11,7 +11,8 @@ use crate::remote::Script;
 /// `changed unlocked` each time the graphical session's screen locks or
 /// unlocks, and locks or unlocks it for each `locked` or `unlocked` line read.
 /// Ends when its input closes. Asking for what already is does nothing.
-/// swaylock does not tell logind that it is locked, so a running one (not a
+/// Each change and each request is written to standard error, which ends up in
+/// patchbay's log. swaylock does not tell logind that it is locked, so a running one (not a
 /// zombie) counts as locked too.
 /// Argument: `comment=` and the session tag, which lets the cleanup watchdog
 /// find it.
@@ -41,11 +42,13 @@ while sleep 1; do
   current=$(state)
   [ "$current" = "$last" ] && continue
   last=$current
+  echo "screen lock: the screen is now $current" >&2
   printf 'changed %s\n' "$current"
 done &
 watcher=$!
 {
   while IFS= read -r line; do
+    echo "screen lock: asked for: $line" >&2
     case $line in
       locked) loginctl lock-session "$id" ;;
       unlocked)
