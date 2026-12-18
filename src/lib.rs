@@ -14,6 +14,7 @@ pub mod domain;
 pub mod engine;
 pub mod linux;
 pub mod live;
+pub mod lock;
 pub mod log;
 pub mod pipeline;
 pub mod platform;

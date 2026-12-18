@@ -7,6 +7,7 @@
 //! Linux, through [`crate::platform`].
 
 pub mod clipboard;
+pub mod lock;
 pub mod pactl;
 pub mod screen;
 pub mod serial;
