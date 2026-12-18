@@ -3,6 +3,7 @@
 pub mod adaptive;
 pub mod askpass;
 pub mod audio;
+pub mod bridge;
 pub mod buffer;
 pub mod capture;
 pub mod clipboard;

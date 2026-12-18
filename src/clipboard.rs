@@ -2,37 +2,11 @@
 //! [`crate::linux::clipboard`]) watches the clipboard and sets it; this passes
 //! what one sees to the other.
 
-use std::io::{self, BufRead, BufReader, PipeWriter, Write};
-use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::process::Command;
 
-use crate::process::Process;
+use crate::bridge::{Bridge, Protocol, Side};
 use crate::relay::Status;
 use crate::stats::Counters;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Side {
-    Here,
-    There,
-}
-
-impl Side {
-    fn other(self) -> Self {
-        match self {
-            Self::Here => Self::There,
-            Self::There => Self::Here,
-        }
-    }
-
-    fn index(self) -> usize {
-        match self {
-            Self::Here => 0,
-            Self::There => 1,
-        }
-    }
-}
 
 /// Setting a clipboard makes it report a change. Remembering what each side was
 /// just given keeps that from being sent back, forever.
@@ -75,93 +49,32 @@ impl Echoes {
     }
 }
 
-#[derive(Default)]
-struct Shared {
-    echoes: Echoes,
-    /// The scripts' inputs. Emptied to tell them to finish.
-    inputs: [Option<PipeWriter>; 2],
-    ready: [bool; 2],
-    counters: Counters,
-}
+impl Protocol for Echoes {
+    fn pass_on(&mut self, side: Side, line: &str) -> Option<String> {
+        self.heard(side, line).map(str::to_owned)
+    }
 
-fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
-    shared.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-fn listen(shared: Arc<Mutex<Shared>>, side: Side, from: impl io::Read + Send + 'static) {
-    thread::spawn(move || {
-        for line in BufReader::new(from).lines().map_while(Result::ok) {
-            let mut shared = lock(&shared);
-            if line.starts_with("now ") {
-                shared.ready[side.index()] = true;
-            }
-            let Some(text) = shared.echoes.heard(side, &line) else {
-                continue;
-            };
-            let message = format!("{text}\n");
-            if let Some(input) = &mut shared.inputs[side.other().index()]
-                // A failure shows up as that script having ended.
-                && input.write_all(message.as_bytes()).is_ok()
-            {
-                shared.counters.frames += 1;
-                shared.counters.bytes += (text.len() / 4 * 3) as u64;
-            }
-        }
-    });
+    /// The text, which is sent as base64.
+    fn size(message: &str) -> u64 {
+        (message.len() / 4 * 3) as u64
+    }
 }
 
 /// A shared clipboard. Dropping it stops sharing.
-pub struct ClipboardPipe {
-    processes: [Process; 2],
-    shared: Arc<Mutex<Shared>>,
-}
+pub struct ClipboardPipe(Bridge<Echoes>);
 
 impl ClipboardPipe {
     pub fn start(here: Command, there: Command) -> Result<Self, String> {
-        let shared = Arc::new(Mutex::new(Shared::default()));
-        let run = |mut command: Command, side: Side| {
-            let (reader, writer) = io::pipe().map_err(|e| format!("cannot make a pipe: {e}"))?;
-            let process = Process::spawn(command.stdin(reader).stdout(Stdio::piped()))?;
-            lock(&shared).inputs[side.index()] = Some(writer);
-            Ok::<_, String>(process)
-        };
-        let processes = [run(here, Side::Here)?, run(there, Side::There)?];
-        // Only once both can be written to.
-        for (process, side) in processes.iter().zip([Side::Here, Side::There]) {
-            let output = process.take_stdout().ok_or("cannot read the clipboard")?;
-            listen(Arc::clone(&shared), side, output);
-        }
-        Ok(Self { processes, shared })
+        Bridge::start(here, there).map(Self)
     }
 
     pub fn status(&self) -> Status {
-        for (process, place) in self.processes.iter().zip(["here", "there"]) {
-            if let Some(why) = process.failure() {
-                return Status::Failed(format!("clipboard {place}: {why}"));
-            }
-        }
-        if lock(&self.shared).ready == [true, true] {
-            Status::Running
-        } else {
-            Status::Starting
-        }
+        self.0.status("clipboard")
     }
 
     /// `frames` counts the things copied across.
     pub fn counters(&self) -> Counters {
-        lock(&self.shared).counters
-    }
-}
-
-impl Drop for ClipboardPipe {
-    fn drop(&mut self) {
-        // Closing their input lets the scripts stop their watchers, which
-        // killing them outright would leave running.
-        lock(&self.shared).inputs = [None, None];
-        let deadline = Instant::now() + Duration::from_secs(1);
-        while self.processes.iter().any(|p| p.failure().is_none()) && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(10));
-        }
+        self.0.counters()
     }
 }
 
