@@ -191,6 +191,11 @@ and a desktop that reports its lock and locks and unlocks when asked, which GNOM
 and KDE do. It is noticed within a second. If a desktop ignores the request, the
 two can disagree until the next lock or unlock.
 
+On sway, a running `swaylock` counts as locked and is unlocked by signalling it,
+but locking on request needs something to act on it. With swayidle, add
+`lock <your lock command>` to its arguments, such as
+`swayidle -w lock swaylock-themed`.
+
 ## Screenshots, clips and serial logs
 
 Select a running video wire and press **Screenshot**, or **Record** and later
