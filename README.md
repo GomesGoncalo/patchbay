@@ -1,7 +1,7 @@
 # patchbay
 
-Pipe audio, video and serial ports between this computer and another one over
-SSH, by drawing wires between them.
+Pipe audio, video, serial ports, the clipboard and the screen lock between this
+computer and another one over SSH, by drawing wires between them.
 
 Nothing is installed or written to disk on the other computer, and nothing there
 needs root. What gets created there disappears when you disconnect, quit, or
@@ -178,6 +178,18 @@ don't want something to reach the other computer. Each computer needs
 GNOME, or `xclip` on X11. The two sides can differ. X11 has no way to mark text as
 sensitive, so there everything copied is sent, and it is noticed within half a
 second.
+
+## Screen lock
+
+Wire **Screen lock** on one side to **Screen lock** on the other, and when either
+computer locks its screen the other locks too, and when one unlocks the other
+unlocks. A screen that is already locked when you draw the wire is left as it is.
+
+Unlocking one computer unlocks the other **without asking for its password**, so
+only wire computers you trust equally. Each computer needs systemd's `loginctl`
+and a desktop that reports its lock and locks and unlocks when asked, which GNOME
+and KDE do. It is noticed within a second. If a desktop ignores the request, the
+two can disagree until the next lock or unlock.
 
 ## Screenshots, clips and serial logs
 

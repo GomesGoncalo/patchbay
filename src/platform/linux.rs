@@ -4,13 +4,13 @@ use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::{AudioHost, ClipboardHost, SerialHost, SystemHost, VideoHost};
+use super::{AudioHost, ClipboardHost, LockHost, SerialHost, SystemHost, VideoHost};
 use crate::devices::{AudioInput, AudioOutput, Virtual};
 use crate::domain::{CapturePath, SessionId, SinkName, SourceName, VideoSource, VideoTarget};
-use crate::linux::clipboard;
 use crate::linux::pactl::{self, AudioServer};
 use crate::linux::serial;
 use crate::linux::video::{self, Invocation};
+use crate::linux::{clipboard, lock};
 use crate::pulse::{PulsePlayer, PulseRecorder};
 use crate::remote::Script;
 use crate::serial::{Baud, SerialDevice};
@@ -100,6 +100,12 @@ impl SerialHost for Linux {
 impl ClipboardHost for Linux {
     fn clipboard(session: SessionId) -> Command {
         Self::script(&clipboard::script(session))
+    }
+}
+
+impl LockHost for Linux {
+    fn screen_lock(session: SessionId) -> Command {
+        Self::script(&lock::script(session))
     }
 }
 

@@ -202,6 +202,7 @@ enum StoredRoute {
     SendSerial { port: String },
     ReceiveSerial { port: String },
     ShareClipboard,
+    ShareLock,
 }
 
 impl From<&Route> for StoredRoute {
@@ -240,6 +241,7 @@ impl From<&Route> for StoredRoute {
                 port: port.to_string(),
             },
             Route::ShareClipboard => Self::ShareClipboard,
+            Route::ShareLock => Self::ShareLock,
         }
     }
 }
@@ -282,6 +284,7 @@ impl TryFrom<StoredRoute> for Route {
                 port: port.parse()?,
             },
             StoredRoute::ShareClipboard => Self::ShareClipboard,
+            StoredRoute::ShareLock => Self::ShareLock,
         })
     }
 }
@@ -403,6 +406,7 @@ mod tests {
                 port: "ttyACM1".parse().unwrap(),
             },
             Route::ShareClipboard,
+            Route::ShareLock,
         ] {
             pipeline.add(route).unwrap();
         }

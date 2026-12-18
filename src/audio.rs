@@ -356,7 +356,8 @@ impl Audio {
             | Route::ReceiveVideo { .. }
             | Route::SendSerial { .. }
             | Route::ReceiveSerial { .. }
-            | Route::ShareClipboard => {
+            | Route::ShareClipboard
+            | Route::ShareLock => {
                 return Err("not an audio route".into());
             }
         };

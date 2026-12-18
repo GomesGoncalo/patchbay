@@ -31,9 +31,9 @@ compile_error!("only Linux is supported so far; see docs/decisions/0002-platform
 
 /// Everything a system must provide. Code that needs only some of it names the
 /// smaller trait.
-pub trait Host: AudioHost + VideoHost + SerialHost + ClipboardHost + SystemHost {}
+pub trait Host: AudioHost + VideoHost + SerialHost + ClipboardHost + LockHost + SystemHost {}
 
-impl<T: AudioHost + VideoHost + SerialHost + ClipboardHost + SystemHost> Host for T {}
+impl<T: AudioHost + VideoHost + SerialHost + ClipboardHost + LockHost + SystemHost> Host for T {}
 
 /// The sound devices here.
 pub trait AudioHost {
@@ -101,6 +101,13 @@ pub trait ClipboardHost {
     /// The command that reports the clipboard's changes and sets it, as lines
     /// on standard output and input.
     fn clipboard(session: SessionId) -> Command;
+}
+
+/// The screen lock here.
+pub trait LockHost {
+    /// The command that reports the screen locking and unlocking, and locks
+    /// and unlocks it, as lines on standard output and input.
+    fn screen_lock(session: SessionId) -> Command;
 }
 
 /// Running programs and keeping files.

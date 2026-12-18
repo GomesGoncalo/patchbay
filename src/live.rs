@@ -14,8 +14,9 @@ use crate::domain::SshHost;
 use crate::engine::{Backend, Engine, Running};
 use crate::linux;
 use crate::linux::pactl::{self, AudioServer};
+use crate::lock::LockPipe;
 use crate::pipeline::{Buffering, Pipeline, Route, Settings, Volume};
-use crate::platform::{AudioHost, ClipboardHost, Current, SerialHost, VideoHost};
+use crate::platform::{AudioHost, ClipboardHost, Current, LockHost, SerialHost, VideoHost};
 use crate::relay::Status;
 use crate::serial::{Serial, SerialDevice, SerialPipe};
 use crate::ssh::{Login, Options, Session};
@@ -73,6 +74,7 @@ enum Carrier {
     Video(VideoPipe),
     Serial(SerialPipe),
     Clipboard(ClipboardPipe),
+    Lock(LockPipe),
 }
 
 impl Running for Carrier {
@@ -82,6 +84,7 @@ impl Running for Carrier {
             Self::Video(pipe) => pipe.status(),
             Self::Serial(pipe) => pipe.status(),
             Self::Clipboard(pipe) => pipe.status(),
+            Self::Lock(pipe) => pipe.status(),
         }
     }
 
@@ -91,6 +94,7 @@ impl Running for Carrier {
             Self::Video(pipe) => pipe.counters(),
             Self::Serial(pipe) => pipe.counters(),
             Self::Clipboard(pipe) => pipe.counters(),
+            Self::Lock(pipe) => pipe.counters(),
         }
     }
 
@@ -98,28 +102,28 @@ impl Running for Carrier {
         // Video has to be restarted, to swap the camera for a black picture.
         match self {
             Self::Audio(route) => route.set_muted(muted),
-            Self::Video(_) | Self::Serial(_) | Self::Clipboard(_) => false,
+            Self::Video(_) | Self::Serial(_) | Self::Clipboard(_) | Self::Lock(_) => false,
         }
     }
 
     fn set_volume(&self, volume: Volume) -> bool {
         match self {
             Self::Audio(route) => route.set_volume(volume),
-            Self::Video(_) | Self::Serial(_) | Self::Clipboard(_) => false,
+            Self::Video(_) | Self::Serial(_) | Self::Clipboard(_) | Self::Lock(_) => false,
         }
     }
 
     fn set_buffering(&self, buffering: Buffering) -> bool {
         match self {
             Self::Audio(route) => route.set_buffering(buffering),
-            Self::Video(_) | Self::Serial(_) | Self::Clipboard(_) => false,
+            Self::Video(_) | Self::Serial(_) | Self::Clipboard(_) | Self::Lock(_) => false,
         }
     }
 
     fn retry(&mut self, settings: Settings) -> bool {
         match self {
             Self::Audio(route) => route.retry(settings),
-            Self::Video(_) | Self::Serial(_) | Self::Clipboard(_) => false,
+            Self::Video(_) | Self::Serial(_) | Self::Clipboard(_) | Self::Lock(_) => false,
         }
     }
 }
@@ -150,6 +154,13 @@ impl Backend for Media {
                     .script_there(&linux::clipboard::script(self.video.session));
                 let here = Current::clipboard(self.video.session);
                 ClipboardPipe::start(here, there).map(Carrier::Clipboard)
+            }
+            Route::ShareLock => {
+                let there = self
+                    .video
+                    .script_there(&linux::lock::script(self.video.session));
+                let here = Current::screen_lock(self.video.session);
+                LockPipe::start(here, there).map(Carrier::Lock)
             }
         }
     }

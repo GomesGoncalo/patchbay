@@ -180,6 +180,8 @@ pub enum Outlet {
     LocalSerial(SerialPort),
     RemoteSerial(SerialPort),
     LocalClipboard,
+    /// This computer's screen lock.
+    LocalLock,
 }
 
 /// Where a wire can end.
@@ -200,6 +202,8 @@ pub enum Inlet {
     /// A new virtual serial port to be created on this computer.
     LocalNewSerial,
     RemoteClipboard,
+    /// The other computer's screen lock.
+    RemoteLock,
 }
 
 /// What a wire carries. The order is the one devices are listed in.
@@ -261,6 +265,8 @@ pub enum Route {
     },
     /// Copy on either computer, paste on the other.
     ShareClipboard,
+    /// Lock or unlock either computer, and the other follows.
+    ShareLock,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
@@ -308,6 +314,7 @@ impl Route {
                 Ok(Self::SendSerial { port: port.clone() })
             }
             (Outlet::LocalClipboard, Inlet::RemoteClipboard) => Ok(Self::ShareClipboard),
+            (Outlet::LocalLock, Inlet::RemoteLock) => Ok(Self::ShareLock),
             (Outlet::RemoteSerial(port), Inlet::LocalNewSerial) => {
                 Ok(Self::ReceiveSerial { port: port.clone() })
             }
@@ -345,6 +352,7 @@ impl Route {
             Self::SendSerial { port } => Outlet::LocalSerial(port.clone()),
             Self::ReceiveSerial { port } => Outlet::RemoteSerial(port.clone()),
             Self::ShareClipboard => Outlet::LocalClipboard,
+            Self::ShareLock => Outlet::LocalLock,
         }
     }
 
@@ -360,6 +368,7 @@ impl Route {
             Self::SendSerial { .. } => Inlet::RemoteNewSerial,
             Self::ReceiveSerial { .. } => Inlet::LocalNewSerial,
             Self::ShareClipboard => Inlet::RemoteClipboard,
+            Self::ShareLock => Inlet::RemoteLock,
         }
     }
 
@@ -372,7 +381,7 @@ impl Route {
             | Self::MirrorOutput { .. } => Kind::Audio,
             Self::SendVideo { .. } | Self::ReceiveVideo { .. } => Kind::Video,
             Self::SendSerial { .. } | Self::ReceiveSerial { .. } => Kind::Serial,
-            Self::ShareClipboard => Kind::Other,
+            Self::ShareClipboard | Self::ShareLock => Kind::Other,
         }
     }
 
@@ -398,7 +407,8 @@ impl Route {
             | Self::FeedMic { .. }
             | Self::SendVideo { .. }
             | Self::SendSerial { .. }
-            | Self::ShareClipboard => Direction::ToRemote,
+            | Self::ShareClipboard
+            | Self::ShareLock => Direction::ToRemote,
             Self::ReceiveNewSpeaker { .. }
             | Self::MirrorOutput { .. }
             | Self::ReceiveVideo { .. }
@@ -518,6 +528,7 @@ mod tests {
             Outlet::LocalSerial("ttyUSB0".parse().unwrap()),
             Outlet::RemoteSerial("ttyUSB1".parse().unwrap()),
             Outlet::LocalClipboard,
+            Outlet::LocalLock,
         ]
     }
 
@@ -531,17 +542,18 @@ mod tests {
             Inlet::RemoteNewSerial,
             Inlet::LocalNewSerial,
             Inlet::RemoteClipboard,
+            Inlet::RemoteLock,
         ]
     }
 
     #[test]
-    fn only_the_ten_sensible_pairs_connect() {
+    fn only_the_eleven_sensible_pairs_connect() {
         let connected = outlets()
             .iter()
             .flat_map(|o| inlets().into_iter().map(move |i| Route::connect(o, &i)))
             .filter(Result::is_ok)
             .count();
-        assert_eq!(connected, 10);
+        assert_eq!(connected, 11);
     }
 
     #[test]

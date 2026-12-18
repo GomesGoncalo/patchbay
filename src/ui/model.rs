@@ -30,7 +30,8 @@ impl End {
                 Outlet::LocalInput(_)
                 | Outlet::LocalVideo(_)
                 | Outlet::LocalSerial(_)
-                | Outlet::LocalClipboard,
+                | Outlet::LocalClipboard
+                | Outlet::LocalLock,
             )
             | Self::To(Inlet::LocalOutput(_) | Inlet::LocalView(_) | Inlet::LocalNewSerial) => {
                 Side::Here
@@ -46,7 +47,8 @@ impl End {
                 | Inlet::RemoteNewMic
                 | Inlet::RemoteView(_)
                 | Inlet::RemoteNewSerial
-                | Inlet::RemoteClipboard,
+                | Inlet::RemoteClipboard
+                | Inlet::RemoteLock,
             ) => Side::There,
         }
     }
@@ -65,7 +67,8 @@ impl End {
             | Self::To(Inlet::LocalView(_) | Inlet::RemoteView(_)) => Kind::Video,
             Self::From(Outlet::LocalSerial(_) | Outlet::RemoteSerial(_))
             | Self::To(Inlet::LocalNewSerial | Inlet::RemoteNewSerial) => Kind::Serial,
-            Self::From(Outlet::LocalClipboard) | Self::To(Inlet::RemoteClipboard) => Kind::Other,
+            Self::From(Outlet::LocalClipboard | Outlet::LocalLock)
+            | Self::To(Inlet::RemoteClipboard | Inlet::RemoteLock) => Kind::Other,
         }
     }
 
@@ -88,6 +91,7 @@ impl End {
             Self::From(Outlet::LocalClipboard) | Self::To(Inlet::RemoteClipboard) => {
                 "clipboard".into()
             }
+            Self::From(Outlet::LocalLock) | Self::To(Inlet::RemoteLock) => "lock".into(),
             Self::To(Inlet::RemoteNewMic) => "new microphone".into(),
             Self::To(Inlet::RemoteMic(name)) => format!("microphone {name}"),
             Self::To(Inlet::LocalOutput(name)) => format!("output {name}"),
@@ -121,14 +125,15 @@ impl End {
                 | Inlet::LocalView(VideoTarget::Camera(_))
                 | Inlet::RemoteView(VideoTarget::Camera(_)),
             ) => true,
-            Self::From(Outlet::RemoteNewSpeaker | Outlet::LocalClipboard)
+            Self::From(Outlet::RemoteNewSpeaker | Outlet::LocalClipboard | Outlet::LocalLock)
             | Self::To(
                 Inlet::RemoteNewMic
                 | Inlet::LocalView(VideoTarget::Window)
                 | Inlet::RemoteView(VideoTarget::Window)
                 | Inlet::LocalNewSerial
                 | Inlet::RemoteNewSerial
-                | Inlet::RemoteClipboard,
+                | Inlet::RemoteClipboard
+                | Inlet::RemoteLock,
             ) => false,
         }
     }
@@ -445,6 +450,8 @@ fn serial_label(inventory: &Inventory, port: &SerialPort) -> String {
 }
 
 const NEW_SERIAL: &str = "New virtual serial port";
+const LOCK: &str = "Screen lock";
+const LOCK_DETAIL: &str = "lock and unlock together";
 
 pub fn title(end: &End, snapshot: &Snapshot) -> String {
     match end {
@@ -462,6 +469,7 @@ pub fn title(end: &End, snapshot: &Snapshot) -> String {
         End::From(Outlet::RemoteSerial(port)) => serial_label(&snapshot.remote, port),
         End::To(Inlet::LocalNewSerial | Inlet::RemoteNewSerial) => NEW_SERIAL.into(),
         End::From(Outlet::LocalClipboard) | End::To(Inlet::RemoteClipboard) => "Clipboard".into(),
+        End::From(Outlet::LocalLock) | End::To(Inlet::RemoteLock) => LOCK.into(),
     }
 }
 
@@ -554,6 +562,7 @@ pub fn ports(side: Side, snapshot: &Snapshot, pipeline: &Pipeline) -> Vec<Port> 
                 "Clipboard",
                 "share both ways",
             );
+            let lock = port(End::From(Outlet::LocalLock), LOCK, LOCK_DETAIL);
             inputs
                 .chain(outputs)
                 .chain(sources)
@@ -561,7 +570,7 @@ pub fn ports(side: Side, snapshot: &Snapshot, pipeline: &Pipeline) -> Vec<Port> 
                 .chain(window)
                 .chain(serial_ports(&snapshot.local, Outlet::LocalSerial))
                 .chain(new_serial)
-                .chain([clipboard])
+                .chain([clipboard, lock])
                 .collect()
         }
         Side::There => {
@@ -620,11 +629,14 @@ pub fn ports(side: Side, snapshot: &Snapshot, pipeline: &Pipeline) -> Vec<Port> 
                 .chain(sources)
                 .chain(new_serial)
                 .chain(serial_ports(&snapshot.remote, Outlet::RemoteSerial))
-                .chain([port(
-                    End::To(Inlet::RemoteClipboard),
-                    "Clipboard",
-                    "share both ways",
-                )])
+                .chain([
+                    port(
+                        End::To(Inlet::RemoteClipboard),
+                        "Clipboard",
+                        "share both ways",
+                    ),
+                    port(End::To(Inlet::RemoteLock), LOCK, LOCK_DETAIL),
+                ])
                 .collect()
         }
     };
@@ -942,6 +954,9 @@ pub fn consequence(route: &Route, snapshot: &Snapshot) -> String {
                                   computer can be pasted on the other. Passwords marked as \
                                   sensitive are left out."
             .to_owned(),
+        Route::ShareLock => "Lock or unlock either computer and the other follows. Unlocking \
+                              one unlocks the other without asking for its password."
+            .to_owned(),
         Route::ReceiveSerial { port } => format!(
             "Open “{}” there and connect it to a new serial port here, at $XDG_RUNTIME_DIR/{}.",
             serial_label(&snapshot.remote, port),
@@ -1105,8 +1120,8 @@ mod tests {
     #[test]
     fn the_other_column_always_offers_new_virtual_devices() {
         let ports = ports(Side::There, &Snapshot::default(), &Pipeline::default());
-        // A microphone, a speaker, and the clipboard.
-        assert_eq!(ports.len(), 3);
+        // A microphone, a speaker, the clipboard and the screen lock.
+        assert_eq!(ports.len(), 4);
         assert!(ports.iter().all(|p| p.end.side() == Side::There));
     }
 
@@ -1119,9 +1134,10 @@ mod tests {
             })
             .unwrap();
         let ports = ports(Side::Here, &snapshot(), &pipeline);
-        // The mic that is there, the clipboard, and the one that is gone.
-        assert_eq!(ports.len(), 3);
-        assert_eq!(ports[2].detail, "not available");
+        // The mic that is there, the clipboard, the screen lock, and the one
+        // that is gone.
+        assert_eq!(ports.len(), 4);
+        assert_eq!(ports[3].detail, "not available");
     }
 
     #[test]
@@ -1475,6 +1491,32 @@ mod tests {
         assert_eq!(here.hidden, 0);
         assert!(!can_be_hidden(&mic(), &pipeline));
         assert!(here.sections[0].1.iter().any(|c| c.end == mic()));
+    }
+
+    #[test]
+    fn each_computer_offers_a_screen_lock_to_wire() {
+        let ends = |side| {
+            column(
+                side,
+                &Snapshot::default(),
+                &Pipeline::default(),
+                &DevicePrefs::default(),
+                false,
+            )
+            .sections
+            .into_iter()
+            .flat_map(|(_, ports)| ports)
+            .map(|port| port.end)
+            .collect::<Vec<_>>()
+        };
+        assert!(ends(Side::Here).contains(&End::From(Outlet::LocalLock)));
+        assert!(ends(Side::There).contains(&End::To(Inlet::RemoteLock)));
+    }
+
+    #[test]
+    fn the_lock_wire_warns_that_unlocking_needs_no_password_on_the_other_side() {
+        let said = consequence(&Route::ShareLock, &Snapshot::default());
+        assert!(said.contains("without asking for its password"), "{said}");
     }
 
     #[test]

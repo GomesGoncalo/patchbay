@@ -1,7 +1,7 @@
 # Architecture
 
-patchbay pipes audio, video, serial ports and the clipboard between two
-computers by drawing wires in a window. It is a GTK4/libadwaita program on **this
+patchbay pipes audio, video, serial ports, the clipboard and the screen lock
+between two computers by drawing wires in a window. It is a GTK4/libadwaita program on **this
 computer**. It drives **the other computer** by running shell commands over one
 SSH connection; nothing is installed or written to disk there.
 
@@ -21,7 +21,7 @@ inline.
 |---|---|
 | [Connecting and cleaning up](connection.md) | SSH session setup, connection states and reconnecting, the watchdog |
 | [Wires](wires.md) | Outlets, inlets and routes; retry policy and wire states |
-| [How each kind of wire carries data](data-paths.md) | Audio, video, serial and clipboard data paths |
+| [How each kind of wire carries data](data-paths.md) | Audio, video, serial, clipboard and screen lock data paths |
 | [Decisions](decisions/) | Why things are the way they are |
 
 ## The big picture
@@ -94,13 +94,15 @@ flowchart TB
         video["video/<br/>backend, pipeline, devices"]
         serial["serial.rs"]
         clipboard["clipboard.rs"]
+        lock["lock.rs"]
+        bridge["bridge.rs<br/>two scripts, shared by<br/>clipboard and lock"]
         capture["capture.rs<br/>Tap: screenshots, clips, logs"]
         recording["recording.rs<br/>several devices to files"]
         process["process.rs<br/>supervise child programs"]
     end
 
     subgraph os["This computer"]
-        platform["platform/<br/>Host traits: AudioHost, VideoHost,<br/>SerialHost, ClipboardHost, SystemHost"]
+        platform["platform/<br/>Host traits: AudioHost, VideoHost,<br/>SerialHost, ClipboardHost,<br/>LockHost, SystemHost"]
         platform_linux["platform/linux.rs<br/>Current"]
     end
 
@@ -110,6 +112,7 @@ flowchart TB
         lvideo["video.rs, screen/"]
         lserial["serial.rs"]
         lclip["clipboard.rs"]
+        llock["lock.rs"]
     end
 
     persist["Persistence<br/>config.rs, prefs.rs, presets.rs, log.rs"]
@@ -136,8 +139,8 @@ flowchart TB
 | Window and model | `src/ui/` | Cards for devices, wires between them, presets. `model.rs` decides what is shown without touching widgets, so it is testable. |
 | Controller | `controller.rs`, `engine.rs` | Turns the wires drawn into running routes, reconnects, retries failures. |
 | Connection | `ssh.rs`, `remote.rs`, `live.rs` | The SSH session, probing and cleaning up the other computer, building each route's carrier. |
-| Carriers | `audio.rs`, `video/`, `serial.rs`, `clipboard.rs` | Move audio, video, serial data and the clipboard. `capture.rs` lets a wire be recorded, and `recording.rs` records several devices at once. |
-| This computer | `platform/` | Traits (`AudioHost`, `VideoHost`, `SerialHost`, `ClipboardHost`, `SystemHost`): audio, camera, screen and serial access, the commands that encode, decode and bridge them, and where files and sockets go. |
+| Carriers | `audio.rs`, `video/`, `serial.rs`, `clipboard.rs`, `lock.rs` | Move audio, video, serial data, the clipboard and the screen lock. `clipboard.rs` and `lock.rs` share `bridge.rs`, which runs a script on each computer and passes on what one reports. `capture.rs` lets a wire be recorded, and `recording.rs` records several devices at once. |
+| This computer | `platform/` | Traits (`AudioHost`, `VideoHost`, `SerialHost`, `ClipboardHost`, `LockHost`, `SystemHost`): audio, camera, screen and serial access, the commands that encode, decode and bridge them, and where files and sockets go. |
 | Linux conventions | `linux/` | `pactl`, udev links and screen scripts, used here on Linux and on the other computer always. |
 
 The split between `platform/` and `linux/` is explained in
@@ -155,7 +158,7 @@ sequenceDiagram
     participant C as Controller thread
     participant L as SshLink (remote wires)
     participant E as Engine
-    participant K as Carrier (audio / video / serial / clipboard)
+    participant K as Carrier (audio / video / serial / clipboard / lock)
 
     User->>UI: drag from an outlet to an inlet
     UI->>UI: Route::connect(outlet, inlet)<br/>rejects incompatible ends

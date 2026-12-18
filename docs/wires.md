@@ -20,6 +20,7 @@ flowchart LR
         LocalSerial
         RemoteSerial
         LocalClipboard
+        LocalLock
     end
     subgraph routes["Routes"]
         Monitor
@@ -32,6 +33,7 @@ flowchart LR
         SendSerial
         ReceiveSerial
         ShareClipboard
+        ShareLock
     end
     subgraph inlets["Inlets"]
         LocalOutput
@@ -42,6 +44,7 @@ flowchart LR
         RemoteNewSerial
         LocalNewSerial
         RemoteClipboard
+        RemoteLock
     end
 
     LocalInput --> Monitor --> LocalOutput
@@ -54,6 +57,7 @@ flowchart LR
     LocalSerial --> SendSerial --> RemoteNewSerial
     RemoteSerial --> ReceiveSerial --> LocalNewSerial
     LocalClipboard --> ShareClipboard --> RemoteClipboard
+    LocalLock --> ShareLock --> RemoteLock
 ```
 
 Each route also has `Settings` (delay, quality, mirror, mute, volume, baud,

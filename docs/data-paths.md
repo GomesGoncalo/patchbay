@@ -1,9 +1,9 @@
 # How each kind of wire carries data
 
-The data path of audio, video, serial and the clipboard. Part of the [architecture overview](architecture.md).
+The data path of audio, video, serial, the clipboard and the screen lock. Part of the [architecture overview](architecture.md).
 
 `live.rs`'s `Media` backend hands each route to the right carrier, which becomes
-a `Carrier` variant (`Audio`, `Video`, `Serial`, `Clipboard`).
+a `Carrier` variant (`Audio`, `Video`, `Serial`, `Clipboard`, `Lock`).
 
 ## Audio
 
@@ -97,4 +97,20 @@ flowchart LR
     c1["clipboard here"] <--> h["script here<br/>report changes / set"]
     h <-- "lines<br/>(over ssh)" --> r["script there<br/>report changes / set"]
     r <--> c2["clipboard there"]
+```
+
+## Screen lock
+
+One script per side (`linux/lock.rs`) asks `loginctl` for the graphical session's
+`LockedHint` once a second, and runs `loginctl lock-session` or `unlock-session`
+when told to. Like the clipboard it runs through `bridge.rs`. patchbay keeps what
+it believes each screen to be, so the change that obeying a request causes is
+recognised and not sent back. Unlike the clipboard, only the state is relayed, so
+a screen that is already locked when the wire starts is left alone.
+
+```mermaid
+flowchart LR
+    s1["screen here"] <--> h["script here<br/>report lock / lock, unlock"]
+    h <-- "locked / unlocked<br/>(over ssh)" --> r["script there<br/>report lock / lock, unlock"]
+    r <--> s2["screen there"]
 ```

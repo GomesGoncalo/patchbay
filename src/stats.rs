@@ -167,6 +167,9 @@ pub fn short(route: &Route, rates: &Rates) -> String {
     if matches!(route, Route::ShareClipboard) {
         // For the clipboard, frames counts the things copied across.
         format!("{} copied", rates.totals.frames)
+    } else if matches!(route, Route::ShareLock) {
+        // For the lock, frames counts the locks and unlocks passed across.
+        format!("{} synced", rates.totals.frames)
     } else if route.kind() == Kind::Video {
         format!(
             "{} · {:.0} fps",
@@ -187,6 +190,8 @@ pub fn long(route: &Route, rates: &Rates) -> String {
     let up = duration(rates.uptime);
     if matches!(route, Route::ShareClipboard) {
         format!("{} copied · {total} · up {up}", rates.totals.frames)
+    } else if matches!(route, Route::ShareLock) {
+        format!("{} synced · up {up}", rates.totals.frames)
     } else if route.kind() == Kind::Video {
         format!(
             "{speed} · {:.0} fps · {total} carried · up {up}",
