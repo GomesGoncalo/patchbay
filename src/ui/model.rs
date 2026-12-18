@@ -65,9 +65,7 @@ impl End {
             | Self::To(Inlet::LocalView(_) | Inlet::RemoteView(_)) => Kind::Video,
             Self::From(Outlet::LocalSerial(_) | Outlet::RemoteSerial(_))
             | Self::To(Inlet::LocalNewSerial | Inlet::RemoteNewSerial) => Kind::Serial,
-            Self::From(Outlet::LocalClipboard) | Self::To(Inlet::RemoteClipboard) => {
-                Kind::Clipboard
-            }
+            Self::From(Outlet::LocalClipboard) | Self::To(Inlet::RemoteClipboard) => Kind::Other,
         }
     }
 
@@ -293,7 +291,7 @@ pub fn heading(kind: Kind) -> &'static str {
         Kind::Audio => "Audio",
         Kind::Video => "Video",
         Kind::Serial => "Serial",
-        Kind::Clipboard => "Other",
+        Kind::Other => "Other",
     }
 }
 
@@ -1434,7 +1432,7 @@ mod tests {
             false,
         );
         let kinds: Vec<Kind> = column.sections.iter().map(|(kind, _)| *kind).collect();
-        assert_eq!(kinds, [Kind::Audio, Kind::Clipboard]);
+        assert_eq!(kinds, [Kind::Audio, Kind::Other]);
         assert_eq!(column.sections[0].1.len(), 2);
     }
 

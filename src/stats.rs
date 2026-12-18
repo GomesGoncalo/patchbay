@@ -164,7 +164,7 @@ fn duration(time: Duration) -> String {
 
 /// A few words to put on the wire itself.
 pub fn short(route: &Route, rates: &Rates) -> String {
-    if route.kind() == Kind::Clipboard {
+    if matches!(route, Route::ShareClipboard) {
         // For the clipboard, frames counts the things copied across.
         format!("{} copied", rates.totals.frames)
     } else if route.kind() == Kind::Video {
@@ -185,7 +185,7 @@ pub fn long(route: &Route, rates: &Rates) -> String {
     let speed = speed(rates.bits_per_second);
     let total = amount(rates.totals.bytes);
     let up = duration(rates.uptime);
-    if route.kind() == Kind::Clipboard {
+    if matches!(route, Route::ShareClipboard) {
         format!("{} copied · {total} · up {up}", rates.totals.frames)
     } else if route.kind() == Kind::Video {
         format!(

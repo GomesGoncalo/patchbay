@@ -208,7 +208,8 @@ pub enum Kind {
     Audio,
     Video,
     Serial,
-    Clipboard,
+    /// The clipboard, and anything else that does not carry a stream.
+    Other,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -371,7 +372,7 @@ impl Route {
             | Self::MirrorOutput { .. } => Kind::Audio,
             Self::SendVideo { .. } | Self::ReceiveVideo { .. } => Kind::Video,
             Self::SendSerial { .. } | Self::ReceiveSerial { .. } => Kind::Serial,
-            Self::ShareClipboard => Kind::Clipboard,
+            Self::ShareClipboard => Kind::Other,
         }
     }
 
