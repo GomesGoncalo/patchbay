@@ -1,5 +1,6 @@
 //! The screen lock shared between the two computers: when one locks, so does
-//! the other, and likewise for unlocking. On each, a script (see
+//! the other, and likewise for unlocking. So that one does not lock while the
+//! other is in use, being in use is shared too. On each, a script (see
 //! [`crate::linux::lock`]) reports the lock and obeys requests to change it;
 //! this passes what one reports to the other.
 
@@ -41,18 +42,27 @@ impl FromStr for Screen {
     }
 }
 
+/// What a script says and is told when its computer is in use.
+const AWAKE: &str = "awake";
+
 /// What a script says, parsed.
 #[derive(Debug, PartialEq, Eq)]
 enum Report {
     /// How the screen was when the script started.
     Now(Screen),
     Changed(Screen),
+    /// Someone is using the computer, or something is keeping it awake.
+    /// Repeated for as long as that goes on.
+    Awake,
 }
 
 impl FromStr for Report {
     type Err = UnknownScreen;
 
     fn from_str(line: &str) -> Result<Self, Self::Err> {
+        if line == "awake" {
+            return Ok(Self::Awake);
+        }
         match line.split_once(' ') {
             Some(("now", screen)) => screen.parse().map(Self::Now),
             Some(("changed", screen)) => screen.parse().map(Self::Changed),
@@ -84,11 +94,16 @@ impl Protocol for Locks {
                 *other = screen;
                 Some(screen.word().to_owned())
             }
+            Report::Awake => Some(AWAKE.to_owned()),
         }
     }
 
     fn size(message: &str) -> u64 {
         message.len() as u64
+    }
+
+    fn counted(message: &str) -> bool {
+        message != AWAKE
     }
 }
 
@@ -104,7 +119,8 @@ impl LockPipe {
         self.0.status("screen lock")
     }
 
-    /// `frames` counts the locks and unlocks passed across.
+    /// `frames` counts the locks and unlocks passed across, not how often
+    /// being in use was.
     pub fn counters(&self) -> Counters {
         self.0.counters()
     }
@@ -159,6 +175,32 @@ mod tests {
             said(&mut locks, Side::There, "changed locked").as_deref(),
             Some("locked")
         );
+    }
+
+    #[test]
+    fn being_in_use_on_either_side_is_passed_to_the_other() {
+        let mut locks = Locks::default();
+        assert_eq!(
+            said(&mut locks, Side::Here, "awake").as_deref(),
+            Some("awake")
+        );
+        assert_eq!(
+            said(&mut locks, Side::There, "awake").as_deref(),
+            Some("awake")
+        );
+        // Whatever the locks are doing makes no difference.
+        said(&mut locks, Side::Here, "changed locked");
+        assert_eq!(
+            said(&mut locks, Side::There, "awake").as_deref(),
+            Some("awake")
+        );
+    }
+
+    #[test]
+    fn only_locks_and_unlocks_are_counted_as_synced() {
+        assert!(Locks::counted("locked"));
+        assert!(Locks::counted("unlocked"));
+        assert!(!Locks::counted("awake"));
     }
 
     #[test]

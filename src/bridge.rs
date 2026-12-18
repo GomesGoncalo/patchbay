@@ -43,6 +43,12 @@ pub trait Protocol: Default + Send + 'static {
 
     /// How much a line given to the other side counts for in the statistics.
     fn size(message: &str) -> u64;
+
+    /// Whether a line given to the other side counts as one of the things
+    /// passed across, which the statistics show as a number.
+    fn counted(_message: &str) -> bool {
+        true
+    }
 }
 
 struct Shared<P> {
@@ -76,7 +82,9 @@ fn listen<P: Protocol>(
                 // A failure shows up as that script having ended.
                 && input.write_all(message.as_bytes()).is_ok()
             {
-                shared.counters.frames += 1;
+                if P::counted(&text) {
+                    shared.counters.frames += 1;
+                }
                 shared.counters.bytes += P::size(&text);
             }
         }

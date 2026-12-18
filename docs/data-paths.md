@@ -108,6 +108,16 @@ it believes each screen to be, so the change that obeying a request causes is
 recognised and not sent back. Unlike the clipboard, only the state is relayed, so
 a screen that is already locked when the wire starts is left alone.
 
+On sway the same script also runs `swayidle` with a one-second timeout to tell
+whether the computer is in use: it is until swayidle says it has gone idle, which
+it never does while something such as a video stops sway going idle. While in
+use it prints `awake` every 15 seconds, and a computer that is told `awake` runs
+`swaymsg seat - cursor move 0 0`, which sway counts as input and which keeps its
+own idle timers from running out. Activity that follows within two seconds of
+such a poke is the poke, so it is not reported back. `awake` is passed on without
+changing what patchbay believes about the locks, and is not counted in the
+wire's "synced" total.
+
 ```mermaid
 flowchart LR
     s1["screen here"] <--> h["script here<br/>report lock / lock, unlock"]

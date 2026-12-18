@@ -451,7 +451,7 @@ fn serial_label(inventory: &Inventory, port: &SerialPort) -> String {
 
 const NEW_SERIAL: &str = "New virtual serial port";
 const LOCK: &str = "Screen lock";
-const LOCK_DETAIL: &str = "lock and unlock together";
+const LOCK_DETAIL: &str = "lock, unlock and stay awake together";
 
 pub fn title(end: &End, snapshot: &Snapshot) -> String {
     match end {
@@ -955,7 +955,8 @@ pub fn consequence(route: &Route, snapshot: &Snapshot) -> String {
                                   sensitive are left out."
             .to_owned(),
         Route::ShareLock => "Lock or unlock either computer and the other follows. Unlocking \
-                              one unlocks the other without asking for its password."
+                              one unlocks the other without asking for its password. On sway, \
+                              using one computer keeps the other from going idle and locking."
             .to_owned(),
         Route::ReceiveSerial { port } => format!(
             "Open “{}” there and connect it to a new serial port here, at $XDG_RUNTIME_DIR/{}.",

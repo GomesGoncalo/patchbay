@@ -196,6 +196,13 @@ but locking on request needs something to act on it. With swayidle, add
 `lock <your lock command>` to its arguments, such as
 `swayidle -w lock swaylock-themed`.
 
+Otherwise one computer would lock while you are using the other. On sway, with
+`swayidle` installed, using either computer (moving the mouse, typing, or
+something like a video that stops sway going idle) keeps the other from going
+idle, so its idle lock and screen blanking wait too. It does this by telling sway
+there was input, every 15 seconds while you carry on, which does not move the
+pointer. A computer that is not running sway is simply left out of this part.
+
 ## Screenshots, clips and serial logs
 
 Select a running video wire and press **Screenshot**, or **Record** and later
